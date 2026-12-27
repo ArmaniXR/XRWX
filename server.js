@@ -1,44 +1,50 @@
-// server.js
+import {createServer} from 'node:http'
+import {readFile} from 'node:fs/promises'
+import {pathToFileURL} from 'node:url'
+import {handleWeather} from './weather.js'
+import {handleGoes} from './goes.js'
 
-const express = require('express');
-const fetch = require('node-fetch');
-
-const app = express();
-const port = process.env.PORT || 3000; // Use the port provided by Glitch
-
-// Serve static files from the 'public' directory
-app.use(express.static('public'));
-
-// API endpoint to fetch METAR data
-app.get('/api/metar', async (req, res) => {
-    const stationId = req.query.stationId;
-
-    if (!stationId) {
-        return res.status(400).json({ error: 'Missing stationId parameter' });
-    }
-
-    const apiUrl = `https://aviationweather.gov/api/data/metar?ids=${stationId}&format=json`;
-
-    // Log the API URL
-    console.log(`Requesting METAR data from API URL: ${apiUrl}`);
-
+const types = {
+  html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8',
+  css: 'text/css; charset=utf-8', svg: 'image/svg+xml', jpg: 'image/jpeg',
+  webmanifest: 'application/manifest+json'
+}
+function fail(res, code, error) {
+  if (res.headersSent) return res.end()
+  res.writeHead(code, {'Content-Type':'application/json'})
+  res.end(JSON.stringify({error}))
+}
+export function server() {
+  return createServer(async (req,res) => {
+    res.setHeader('X-Content-Type-Options','nosniff')
+    res.setHeader('Referrer-Policy','no-referrer')
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+    res.setHeader('Cache-Control', 'no-store')
+    if (!['GET','HEAD'].includes(req.method)) return fail(res,405,'GET or HEAD only')
     try {
-        const response = await fetch(apiUrl);
-        if (!response.ok) {
-            throw new Error(`AviationWeather API error: ${response.status}`);
-        }
-        const data = await response.json();
+      const url = new URL(req.url, 'http://localhost')
+      const path = url.pathname
+      if (path === '/api/health') {
+        res.writeHead(200, {'Content-Type':'application/json'})
+        return res.end('{"ok":true,"version":"2.0.0"}')
+      }
+      if (path.startsWith('/api/goes')) return await handleGoes(req,res,url)
+      if (path.startsWith('/api/')) return await handleWeather(req,res,url)
 
-        // Log the response data
-        console.log('API response data:', data);
-
-        res.json(data); // Send the data to the client
-    } catch (error) {
-        console.error('Error fetching METAR data:', error);
-        res.status(500).json({ error: 'Error fetching METAR data' });
+      const file = path === '/' ? 'index.html' : path.slice(1)
+      const ext = file.split('.').pop()
+      if (!/^[\w-]+\.[a-z]+$/i.test(file) || !Object.hasOwn(types,ext)) return fail(res,404,'Not found')
+      const bytes = await readFile(new URL('./public/'+file,import.meta.url))
+      res.writeHead(200, {'Content-Type': types[ext], 'Content-Length': bytes.length,
+        'Cache-Control': ext==='jpg' ? 'public, max-age=86400' : 'no-cache'})
+      res.end(bytes)
+    } catch (err) {
+      if (err.code === 'ENOENT') return fail(res,404,'Not found')
+      fail(res,502,'This feed is temporarily unavailable')
     }
-});
-
-app.listen(port, () => {
-    console.log(`Server is running on port ${port}`);
-});
+  })
+}
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const port = Number(process.env.PORT || 3000)
+  server().listen(port,process.env.HOST || '0.0.0.0',()=>console.log('XRWX 2.0 on port '+port))
+}

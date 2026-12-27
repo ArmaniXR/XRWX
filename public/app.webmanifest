@@ -1,0 +1,9 @@
+{
+  "name":"XRWX Sky Viewer",
+  "short_name":"XRWX",
+  "display":"standalone",
+  "background_color":"#102f48",
+  "theme_color":"#0a2038",
+  "start_url":"/",
+  "icons":[{"src":"/icon.svg","type":"image/svg+xml","sizes":"any"}]
+}
