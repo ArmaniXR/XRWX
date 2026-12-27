@@ -1,0 +1,52 @@
+.wx-trend,.wx-map {display:block;width:100%;height:auto;stroke:none;stroke-width:1;font-size:11px;font-weight:550}
+.wx-trend {touch-action:pan-y;cursor:crosshair;user-select:none;margin:6px 0 8px}
+.wx-trend:focus-visible {outline:2px solid var(--mint);border-radius:5px}
+.wx-outlook,.wx-hours,.wx-alert {font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.wx-outlook {scroll-margin-block-start:100px}
+.wx-sample,.wx-day {font-size:11px;text-transform:uppercase;letter-spacing:1.5px;color:var(--mint);font-weight:700}
+.wx-sample {color:#f7cd97;padding:6px 0;text-align:center}
+.wx-muted,.wx-area {color:var(--dim);font-size:13px;line-height:1.5;margin:8px 0}
+.wx-picker {display:flex;align-items:center;justify-content:space-between;gap:6px;margin:4px 0 14px}
+.wx-picker button {display:block;flex:0 0 44px;height:44px;background:#a7d8ff15;border-radius:50%;font-size:24px;line-height:1}
+.wx-picker strong {font-size:14px;text-align:center;line-height:1.45}
+.wx-summary {text-align:center;line-height:1.25}
+.wx-summary strong {font-size:21px;letter-spacing:-.4px}
+.wx-summary span {display:block;font-size:14px;color:var(--dim);padding-top:3px}
+.wx-legend {display:grid;grid-template-columns:1fr 1.4fr 1fr;gap:5px;margin:20px 0 0;text-align:center}
+.wx-legend b {display:block;font-size:12px;font-weight:550}
+.wx-legend b:before {content:'';display:inline-block;width:12px;border-top:2px solid;vertical-align:middle;margin-right:4px}
+.wx-legend span:first-child,.wx-mapkey span:first-child {color:var(--mint)}
+.wx-legend span:nth-child(2) {color:#80c9ff}
+.wx-legend span:nth-child(2) b:before {width:6px;border-top-width:10px}
+.wx-legend span:last-child {color:#d3baff}
+.wx-legend span:last-child b:before {border-top-style:dashed}
+.wx-legend strong {display:block;font-size:21px;font-weight:600;margin-top:3px}
+.wx-day {margin:23px 0 9px}
+.wx-hour,.wx-key {width:100%;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:11px 9px;text-align:right;align-items:start}
+.wx-key {font-size:12px;color:var(--dim);padding-top:3px;padding-bottom:6px}
+.wx-key span:first-child,.wx-hour span:first-child {text-align:left}
+.wx-hour {font-size:15px;border-top:1px solid #b0d4fb20}
+.wx-hour div {grid-column:1/-1;text-align:left;font-size:13px;color:var(--dim);font-weight:430;line-height:1.4}
+.wx-hour[aria-current] {border-radius:10px;background:#76ffda17;color:var(--mint);border-color:transparent}
+.wx-alert {--accent:#ffd786;border-top:1px solid var(--line);margin:12px 0 16px;padding:10px 0}
+.wx-alert[data-level="Extreme"] {--accent:#ff8792}
+.wx-alert[data-level="Severe"] {--accent:#ffac83}
+.wx-alert[data-level="Minor"],.wx-alert[data-level="Unknown"] {--accent:#a0d6ff}
+.wx-alert summary {cursor:pointer;color:var(--accent);font-size:13px;padding:8px 0;line-height:1.4}
+.wx-alert summary strong {display:block;font-size:19px;margin-top:4px}
+.wx-instructions,.wx-message {font-size:14px;line-height:1.55;white-space:pre-wrap;margin:12px 0}
+.wx-instructions {background:#ffffff0c;padding:12px;border-radius:0 10px 10px 0;border-left:3px solid var(--accent)}
+.wx-map {background:#071a2d;border-radius:14px;margin:12px 0 7px;color:var(--accent);font-size:12px}
+.wx-mapkey {display:flex;justify-content:center;gap:16px;font-size:12px;line-height:1.4;color:var(--accent)}
+.wx-mapkey span:before {content:'';display:inline-block;width:12px;height:2px;background:currentColor;vertical-align:middle;margin-right:5px}
+.wx-mapkey span:first-child:before {width:8px;height:8px;border-radius:50%}
+.wx-example {display:flex;justify-content:center;align-items:center;color:var(--mint);font-size:14px;font-weight:600;min-height:46px;padding:10px 14px;width:100%;background:#76ffda14;text-decoration:none;border-radius:13px;margin-top:15px;text-align:center}
+@media (hover:hover) {
+  .wx-example:hover,.wx-hour:hover,.wx-picker button:enabled:hover {background:#b8ccde21}
+}
+@media (max-width:365px) {
+  .wx-picker strong {font-size:13px}
+  .wx-legend b,.wx-mapkey {font-size:11px}
+  .wx-legend b:before {display:none}
+  .wx-hour,.wx-key {padding-inline:4px}
+}
