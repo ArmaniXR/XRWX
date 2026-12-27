@@ -60,8 +60,19 @@ function resize(){
   pose.hfov=360/Math.PI*Math.atan(Math.tan(long*Math.PI/360)*frac)
   dirty=true
 }
+// Approximate solar elevation only selects a neutral day/night background.
+// The cloud photograph belongs exclusively to demo mode.
+function daylight(d){
+  const now=new Date(), r=Math.PI/180
+  const days=(now-Date.UTC(now.getUTCFullYear(),0,1))/86400000
+  const decl=23.44*r*Math.sin((days-80)*2*Math.PI/365.25)
+  const hour=((now.getUTCHours()+now.getUTCMinutes()/60-12)*15+d.lon)*r
+  return Math.sin(d.lat*r)*Math.sin(decl)+Math.cos(d.lat*r)*Math.cos(decl)*Math.cos(hour)>-.1
+}
 function refreshHUD(){
   const d=state.data
+  $('sky').classList.toggle('live',!d.demo)
+  $('sky').classList.toggle('night',!d.demo&&!daylight(d))
   $('place').textContent=d.location||d.site||'Selected point'
   $('station').textContent=[d.station||'GPS',d.flightCategory].filter(Boolean).join('  ·  ')
   $('temp').textContent=temp(d.tempC)
@@ -75,7 +86,7 @@ function refreshHUD(){
   $('measureRead').hidden=!layers.range
   $('satInfo').hidden=!layers.goes
   $('source').classList.toggle('live',!d.demo&&!stale()&&!!d.source)
-  $('source').querySelector('span').textContent=request?'Updating…':d.demo?(stream?'Sample data':'Sky demo'):failed?'Update failed':stale()?'Stale data':!d.source?'No METAR':stream?'Live data':'Live · Sim sky'
+  $('source').querySelector('span').textContent=request?'Updating…':d.demo?(stream?'Sample data':'Sky demo'):failed?'Update failed':stale()?'Stale data':!d.source?'No METAR':stream?'Live data':'Live · Sky grid'
   $('camera').setAttribute('aria-pressed',!!stream)
   $('camera').querySelector('span').textContent=stream?'Stop camera':'Start camera'
   $('camera').disabled=cameraPending
@@ -102,6 +113,7 @@ function drawMap(){
   const map=$('map')
   if(!map)return
   const c=map.getContext('2d')
+  if(!c){map.hidden=true;return}
   c.clearRect(0,0,256,256)
   map.hidden=!goes.drawMap(c,0,0,256,pose)
 }
@@ -117,10 +129,10 @@ function frame(time){
   lastFrame=time
   const {c,w,h}=skyCanvas
   c.clearRect(0,0,w,h)
-  drawSky(c,w,h,pose,state)
+  drawSky(c,w,h,pose,state,false,!stream&&!state.data.demo)
   if(!dirty)return
   dirty=false
-  if(!stream)$('sky').style.translate=(-2*Math.sin(delta(pose.heading-120)*Math.PI/180))+'% '+clamp((pose.pitch-32)/15,-2,2)+'%'
+  if(!stream&&state.data.demo)$('sky').style.translate=(-2*Math.sin(delta(pose.heading-120)*Math.PI/180))+'% '+clamp((pose.pitch-32)/15,-2,2)+'%'
   const zenith=Math.abs(pose.pitch)>87
   $('heading').textContent=zenith?'—':degrees(pose.heading)
   $('cardinal').textContent=zenith?'':bearing(pose.heading)
@@ -170,23 +182,27 @@ function orientation(e){
   if(!p)return
   const changed=rawPose&&rawPose.reference!==p.reference
   if(changed){calibrated=false;offset=0}
-  const k=rawPose&&!changed?.34:1
+  const k=rawPose&&!changed ? .34 : 1
   rawPose=p
   pose.heading=wrap(pose.heading+k*delta(p.heading+offset-pose.heading))
   pose.pitch+=k*(p.pitch-pose.pitch)
   pose.roll=delta(pose.roll+k*delta(p.roll-pose.roll))
   dirty=true
 }
+let motionVersion=0
 function stopMotion(){
+  motionVersion++
   tracking=false
   for(const type of ['deviceorientation','deviceorientationabsolute'])removeEventListener(type,orientation)
   rawPose=null;calibrated=false;offset=0;pose.roll=0;absoluteAt=0;dirty=true
 }
 async function startMotion(){
   stopMotion()
+  const version=motionVersion
   try{
     const Motion=window.DeviceOrientationEvent
     if(!Motion||Motion.requestPermission&&await Motion.requestPermission(true)!=='granted')throw Error()
+    if(version!==motionVersion)return
     tracking=true
     for(const type of ['deviceorientation','deviceorientationabsolute'])addEventListener(type,orientation)
     setTimeout(()=>{if(tracking&&!rawPose)notice('No orientation data. Drag the sky to set your view.')},4000)
@@ -221,7 +237,7 @@ function useData(d){
   const old=state.data.clouds[state.selected]
   state.data=d
   state.selected=same?Math.max(0,d.clouds.findIndex(l=>l.cover===old?.cover&&l.baseFt===old?.baseFt)):0
-  if(!same)freeze=null
+  if(!same){freeze=null;state.plane=0}
   if(!d.demo&&d.alerts.length&&(!same||d.alerts.some(a=>!lastAlertIds.has(a.id))))layers.alerts=true
   lastAlertIds=new Set(d.alerts.map(a=>a.id))
   if(layers.goes&&(!same||!goes.loaded))goes.load(d.lat,d.lon)
@@ -279,7 +295,10 @@ function refresh(){
   if(!state.data.demo&&!request)load(query,true)
 }
 setInterval(()=>{if(!document.hidden||immersive)refresh()},90000)
-setInterval(()=>{refreshHUD();if(panel.open&&mode==='alerts')show(mode)},30000)
+setInterval(()=>{
+  refreshHUD()
+  if(panel.open&&mode==='alerts'&&!state.data.demo&&(expired()||alerts().length!==state.data.alerts.length))show(mode)
+},30000)
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden&&stream)stopCamera()
   if(!document.hidden){resize();if(expired())refresh()}
@@ -291,7 +310,7 @@ function toggle(layer){
   layers[layer]=!layers[layer]
   if(layer==='range'){
     freeze=null
-    if(layers.range)notice('Horizontal range to the selected base. Tap the reticle to freeze.')
+    if(layers.range&&base())notice('Horizontal range to the selected base. Tap the reticle to freeze.')
   }
   if(layer==='goes'){
     if(layers.goes)goes.load(state.data.lat,state.data.lon)
@@ -474,7 +493,7 @@ function show(view){
     button('About XRWX',()=>show('about'))
   }else{
     openView('XRWX 2.0','Armani Cassel  /  Sky viewer')
-    note('Start camera to use motion, your rear lens and nearby weather, or select an airport for remote viewing. The sky background without camera access is an illustration.')
+    note('Start camera for nearby weather and motion. Without a camera, the live view uses a reference grid. Only the demo uses a cloud illustration.')
     note('Tap the sky for the cloud profile and experimental scan. Tap the heading to align north. Tap the wind dial for surface wind details.')
     note('Measure estimates horizontal distance using a flat base and the elevation angle. Terrain and actual bases vary. Tap the reticle to freeze the estimate.')
     note('Data from AviationWeather.gov, the National Weather Service and NOAA NESDIS. Independent demonstration for exploration only. Do not rely on it for navigation, flight decisions or warnings.')
