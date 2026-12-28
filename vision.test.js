@@ -116,3 +116,15 @@ test('a small blocked or clipped reticle overrides an otherwise clear field', ()
     assert.ok(result.detail)
   }
 })
+
+test('sunlit and shaded cloud patches survive color screening while green peaks and glare fail',()=>{
+  const patch=color=>frame((x,y)=>Math.hypot(x-64,y-64)<24?color:[90,143,180])
+  for(const rgb of [[239,224,197],[250,237,211],[135,157,180]]){
+    const result=analyzeTarget(patch(rgb))
+    assert.equal(result.kind,'puffy')
+    assert.equal(result.mask[64*128+64],1)
+  }
+  for(const rgb of [[62,145,55],[235,142,70],[255,255,255]]){
+    assert.equal(analyzeTarget(patch(rgb)).kind,'unknown')
+  }
+})
