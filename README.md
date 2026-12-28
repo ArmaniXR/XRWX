@@ -2,7 +2,7 @@
 
 A green, aviation-inspired HUD for mobile cameras, desktop exploration and WebXR. Based on Armani Cassel’s 2024 XRWX project.
 
-[Open the viewer](https://xrwx.onrender.com/) · [Load live KSHV observations](https://xrwx.onrender.com/?station=KSHV)
+[Open the viewer](https://xrwx.onrender.com/) · [On-device cloud scan](https://xrwx.onrender.com/?view=scan) · [Load live KSHV observations](https://xrwx.onrender.com/?station=KSHV)
 
 ## First look
 
@@ -20,12 +20,23 @@ Choose **Start camera** for the rear lens and motion sensors. The horizon is gra
 | Book | Ten illustrated cloud genera with daylight, dusk and night views, comparison pairs and an altitude ruler for station layers. |
 | Fronts | Current WPC analysis around the selected point, even in the demo. Tap the status to reopen the map. Select a boundary in the list to highlight its bearing span and nearest point on the horizon. In manual mode, use **Look toward** to turn the sky. |
 | Wind | Surface particles fade above the horizon. Tap the dial to see the components along and across your current heading. The vane points downwind with barbs at the source. No assumed flow for VRB or calm. |
-| Clouds | Symbols show reported coverage and airport base height. Tap the sky to pick a deck or run a camera scan. |
+| Clouds | Symbols show reported coverage and airport base height. With Scan off, tap the sky to select a deck. |
+| Scan | In camera mode the Scan switch replaces Sim. Aim at the sky or tap a specific cloud to inspect the image on your device. |
 | Alerts | Active NWS alerts at the selected point. Open the banner for severity, instructions and a north-up outline where supplied. The demo can display a clearly marked simulated area. |
 | GOES | Latest available NOAA NESDIS East/West GeoColor image, even in demo mode. Tap its status for the north-up map, opacity and projection altitude. |
 | Measure | Horizontal range in miles or km, using the selected base divided by the tangent of elevation. The green one-mile reference cylinder reaches the selected base in 3D. Tap the reticle to freeze or release the range estimate. Below 2° the estimate is hidden. |
 | Forecast | Interactive hourly temperature, precipitation probability and sky cover in local 24-hour time. Tap an hour to inspect it. |
 | Temperature | Observation, dew point, visibility, altimeter, reporting station and raw METAR when available. |
+
+## On-device daylight scan
+
+Open [Cloud scan](https://xrwx.onrender.com/?view=scan) to bypass the automatic location request. Tap **Start camera** or try the sample illustration. In the main viewer, starting the camera also starts Scan. The green corners mark the square being analyzed. Tap any visible cloud to sample that spot, or tap the reading to inspect the center. A held crop lets you compare the original with the green mask. Use the guide to compare possible shapes visually. Close the panel to resume.
+
+The center label describes the target. The percentage is the fraction of cloud-like pixels across the surrounding square. For example, a blue center can have clouds along the edges. A single view cannot give whole-sky coverage, a reliable genus or a measured cloud base. Station layers appear separately. The scanner withholds estimates in many dark, clipped or obstructed views. Haze, white objects, thin clouds, camera processing and strong light can still cause errors.
+
+Analysis uses a 128 × 128 crop of the source video, including compensation for screen cropping. It compares red and blue levels with local brightness, contrast and edge direction. The HUD, simulated clouds and satellite pixels never enter the sample. Analysis runs at up to two automatic samples per second and slows when readback is expensive. Opening a panel pauses sampling. Turning off the camera or hiding the page stops the stream. Enabling Sim, Measure or GOES pauses Scan.
+
+The browser needs the site assets to load. Once loaded, the camera analysis runs locally with no inference API, model download, saved frames or image uploads. Tapped pixels are held in memory only for the inspection panel. Weather feeds and location access are separate. The normal homepage still requests location after the countdown.
 
 ## A-Frame scene and mobile performance
 
@@ -53,7 +64,7 @@ The mini guide uses original illustrations and descriptions inspired by [shrimbl
 ## Interpretation and privacy
 
 - METAR CB and TCU identify reported types. Other layer names group base heights approximately for midlatitudes. The partial circles summarize coverage categories. Reference dots show elevation at a one-mile radius. Neither the dots nor the illustrative sky locate actual clouds.
-- The experimental daylight scan measures color and texture in a central crop locally on demand. It can confuse haze, buildings and clouds. It does not infer cloud height or confirm a genus. No camera imagery leaves the device.
+- The experimental camera scan estimates daylight appearance. Treat guide suggestions as visual comparisons.
 - GOES imagery is sampled at roughly kilometer scale and projected onto a flat plane at the selected cloud base, a manual height or a 5 km assumption. Satellite parallax, scan delay, surface features, camera optics and orientation errors all affect the match. Scan time is shown when available.
 - Foreground weather updates run every 90 seconds. GOES refreshes every 10 minutes when enabled. This independent viewer cannot replace official warnings or flight products. Do not use for navigation or safety decisions.
 - Coordinates are sent in URL queries rounded to four decimal places. The application uses short-lived in-memory caches. Hosting providers may log requests. NWS receives the point, AviationWeather receives station IDs, and NOAA receives an approximate satellite bounding box. Only units, horizon preference and lens angle are stored locally.
