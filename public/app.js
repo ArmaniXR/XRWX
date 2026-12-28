@@ -1,11 +1,11 @@
 import {mountWorld} from './world.js'
 import {locationCountdown} from './location.js'
-import {appendGuide,xrGuide,guideImage} from './guide.js'
+import {appendGuide,xrGuide,guideImage,guideHint,guideEntries} from './guide.js'
 import {createBoundaries} from './boundaries.js'
 import {getWeather,demoWeather} from './weather.js'
 import {createGoes} from './goes.js'
 import {detectXR,startXR} from './xr.js'
-import {analyzeSky} from './vision.js'
+import {makeProbe,paintCloudMask,coverage,renderReading} from './probe.js'
 import {appendForecast,appendWarnings} from './charts.js'
 import {clamp,wrap,delta,bearing,heightLabel,rangeLabel,groundRange,phonePose,drawSky,drawTape,drawVane,canvasSize} from './instruments.js'
 
@@ -28,6 +28,8 @@ const boundaries=createBoundaries(state,pose,()=>{
   if(panel.open&&mode==='fronts')show(mode)
 })
 let lastScan=null,world=null,worldError=false,lastSensor=null
+const probe=makeProbe()
+let scanning=false,scanPose=null
 let locating=0,seeking=false,manualSim=false
 function noWorld(reason){
   if(reason instanceof Error)console.warn('3D scene unavailable:',reason.message)
@@ -99,6 +101,7 @@ function resize(){
   const frac=Math.min(1,w/h/aspect)*Math.min(1,aspect)
   const manualFocal=Math.max(w*.316,h*.66)
   pose.hfov=360/Math.PI*Math.atan(stream?Math.tan(long*Math.PI/360)*frac:w/(2*manualFocal))
+  if(scanning)clearProbe()
   dirty=true
 }
 // Approximate solar elevation only selects a neutral day/night background.
@@ -146,6 +149,11 @@ function refreshHUD(){
   $('camera').querySelector('span').textContent=stream?'Stop camera':'Start camera'
   $('camera').setAttribute('aria-label',stream?'Stop camera':'Start camera')
   $('camera').disabled=cameraPending
+  $('simulation').hidden=!!stream
+  $('probe').hidden=!stream
+  $('probe').setAttribute('aria-pressed',String(scanning))
+  $('probeRead').hidden=!scanning
+  $('scene').setAttribute('aria-label',scanning?'Sky view. Tap any cloud to inspect it on this device.':'Sky view. Drag or use arrow keys to look around.')
   $('alertBar').hidden=!layers.alerts
   $('alertBar').classList.toggle('caution',!alerts().length||expired())
   $('alertBar').textContent=alertText()+'  ›'
@@ -194,6 +202,7 @@ function frame(time){
   requestAnimationFrame(frame)
   if(immersive||document.hidden)return
   const {c,w,h}=skyCanvas
+  if(scanning&&!panel.open)updateProbe(time,w,h)
   if(world){
     try{world.draw(time,w,h,dirty)}catch(error){noWorld(error)}
   }
@@ -235,12 +244,14 @@ scene.onpointermove=e=>{
 scene.onlostpointercapture=()=>drag=null
 scene.onpointerup=e=>{
   if(drag&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<6){
-    if(layers.range)capture()
+    if(scanning)inspect(e.clientX,e.clientY)
+    else if(layers.range)capture()
     else if(layers.cloud)show('cloud')
   }
   drag=null
 }
 scene.onkeydown=e=>{
+  if(scanning&&e.key==='Enter'){e.preventDefault();inspect();return}
   if(!e.key.startsWith('Arrow')||tracking&&rawPose)return
   e.preventDefault()
   pose.heading=wrap(pose.heading+({ArrowLeft:-5,ArrowRight:5}[e.key]||0))
@@ -291,8 +302,64 @@ async function startMotion(){
     setTimeout(()=>{if(tracking&&!rawPose)notice('No orientation data. Drag the sky to set your view.')},4000)
   }catch{notice('Orientation unavailable. Drag the sky to set your view.')}
 }
-function stopCamera(){
+function clearProbe(){
+  probe.reset()
+  scanPose=null
+  $('probeFrame').hidden=true
+  paintCloudMask($('probeMask'),null)
+  $('probeLabel').textContent='Aim at the sky'
+  $('probeValue').textContent=''
+}
+function setScan(active){
+  scanning=!!(active&&stream)
+  if(scanning){
+    // Keep simulated imagery and the measurement gesture distinct from
+    // camera inspection. Nothing above the video enters the input crop.
+    layers.sim=false;manualSim=false
+    layers.range=false;freeze=null
+    if(layers.goes){layers.goes=false;goes.clear()}
+  }
+  clearProbe()
   lastScan=null
+}
+function scanTarget(result){
+  const {label,kind,detail,confidence,fraction,direction}=result
+  if(direction&&rawPose?.reference==='Relative'&&!calibrated)direction.azimuth=null
+  // Do not retain any camera pixels or masks with the field guide hint.
+  lastScan={label,kind,detail,confidence,fraction}
+  $('probeLabel').textContent=label
+  $('probeValue').textContent=coverage(result)
+}
+function updateProbe(time,w,h){
+  const target=probe.tick(time,video,w,h,tracking&&rawPose?pose:null)
+  if(!target){
+    // A low-rate mask should never appear locked to a different cloud.
+    if(scanPose&&(Math.abs(delta(pose.heading-scanPose.heading))>2||
+      Math.abs(pose.pitch-scanPose.pitch)>2||Math.abs(delta(pose.roll-scanPose.roll))>3)){
+      $('probeMask').hidden=true
+      $('probeLabel').textContent='Aiming…'
+      $('probeValue').textContent=''
+      scanPose=null
+    }
+    return
+  }
+  scanPose={...pose}
+  scanTarget(target)
+  $('probeFrame').hidden=!target.box
+  if(target.box)$('probeFrame').style.width=target.box.span+'px'
+  $('probeMask').hidden=false
+  paintCloudMask($('probeMask'),target.mask)
+}
+function inspect(x,y){
+  if(!stream||!scanning||document.hidden)return
+  const {w,h}=skyCanvas
+  const result=probe.sample(video,w,h,x,y,tracking&&rawPose?pose:null,true)
+  scanTarget(result)
+  show('reading',result)
+}
+function stopCamera(){
+  if(mode==='reading')close()
+  setScan(false)
   const old=stream;stream=null
   old?.getTracks().forEach(t=>t.stop())
   video.srcObject=null;video.hidden=true
@@ -309,7 +376,9 @@ async function camera(){
     if(immersive||document.hidden){stopCamera();return}
     layers.sim=false;manualSim=false
     video.srcObject=stream;video.hidden=false;refreshHUD();await video.play()
+    if(!stream)return
     stream?.getVideoTracks()[0]?.addEventListener('ended',stopCamera,{once:true})
+    setScan(true)
     resize()
   }catch{
     stopCamera()
@@ -413,6 +482,10 @@ addEventListener('orientationchange',screenChanged)
 function toggle(layer){
   if(layer==='sim'&&worldError)return notice('Cloud simulation requires A-Frame and WebGL 2.')
   layers[layer]=!layers[layer]
+  if(scanning&&layers[layer]&&['sim','range','goes'].includes(layer)){
+    setScan(false)
+    notice('Scan paused. Tap Scan to resume.')
+  }
   if(layer==='sim'){
     manualSim=true
     refreshHUD()
@@ -434,6 +507,8 @@ function toggle(layer){
 }
 for(const b of document.querySelectorAll('[data-layer]'))b.onclick=()=>toggle(b.dataset.layer)
 $('camera').onclick=camera
+$('probe').onclick=()=>{setScan(!scanning);refreshHUD()}
+$('probeRead').onclick=()=>inspect()
 $('source').onclick=locate
 $('measureRead').onclick=capture
 for(const [id,name] of Object.entries({guide:'guide',frontInfo:'fronts',about:'about',location:'location',headset:'headset',settings:'settings',summary:'summary',forecast:'forecast',alertBar:'alerts',dial:'wind',satInfo:'goes',compass:'compass'}))$(id).onclick=()=>show(name)
@@ -469,9 +544,15 @@ function slider(name,value,min,max,unit,fn){
   const i=child(el,'input');i.type='range';i.min=min;i.max=max;i.value=value
   i.oninput=()=>{label.textContent=name+' '+i.value+unit;fn(+i.value);dirty=true}
 }
-function close(){if(panel.open)panel.close();mode=''}
+function releaseReading(){
+  if(mode!=='reading')return
+  for(const canvas of body.querySelectorAll('canvas'))canvas.width=0
+  body.replaceChildren()
+  if(scanning)clearProbe()
+}
+function close(){releaseReading();if(panel.open)panel.close();mode=''}
 $('close').onclick=close
-panel.addEventListener('close',()=>{if(!panel.open){mode='';startup.sync()}})
+panel.addEventListener('close',()=>{if(!panel.open){releaseReading();mode='';startup.sync()}})
 panel.onclick=e=>{
   const r=panel.getBoundingClientRect()
   if(e.target===panel&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))close()
@@ -481,6 +562,7 @@ function openView(heading,sub){
   $('eyebrow').textContent=sub||'XRWX  /  Sky viewer'
 }
 function show(view,message){
+  releaseReading()
   const d=state.data
   const sub=[d.demo?'Sample':d.station||'GPS',d.location||d.site].filter(Boolean).join('  /  ')
   const previous=mode===view?panel.scrollTop:0
@@ -532,9 +614,55 @@ function show(view,message){
     openView('Surface analysis','NOAA WPC  /  '+(d.station||'GPS'))
     boundaries.panel({body,child,button,note,title,manual:!stream&&!(tracking&&rawPose),close,
       focus(heading){Object.assign(pose,{heading,pitch:14,roll:0});dirty=true}})
+  }else if(view==='scan'){
+    openView('Cloud scan','On device  /  Daylight')
+    note('Aim at an open patch of sky. Tap a cloud to inspect its texture and see which pixels look cloudy. Keep the sun out of view.')
+    if(stream){
+      button(scanning?'Resume live scan':'Enable live scan',()=>{setScan(true);refreshHUD();close()},true)
+      if(scanning)button('Turn off scan',()=>{setScan(false);refreshHUD();close()})
+    }else if(xrSupport.vr&&!isPhone()){
+      note('Use a phone for the live camera. You can explore the sample below in this browser.')
+    }else button('Start camera',()=>{close();camera()},true)
+    note('Color and texture are analyzed on your device. No frames are saved or sent. You can scan without sharing your location.')
+    child(body,'h2','Try a sample sky','scan-rule')
+    note('Tap a cloud, then compare it with a patch of blue.')
+    const practice=child(body,'button',null,'scan-practice')
+    practice.setAttribute('aria-label','Inspect a point in the sample sky')
+    const picture=child(practice,'img')
+    picture.src='/sky.jpg';picture.alt='Illustration of a cumulus tower and blue sky'
+    picture.draggable=false
+    practice.onclick=e=>{
+      const r=picture.getBoundingClientRect()
+      if(!picture.naturalWidth)return notice('Sample image unavailable.')
+      const x=e.detail?e.clientX-r.left:r.width/2, y=e.detail?e.clientY-r.top:r.height/2
+      show('reading',{...probe.sample(picture,r.width,r.height,x,y,null,true),example:true})
+    }
+  }else if(view==='reading'){
+    const reading=message
+    openView(reading.label,reading.example?'Sample sky  /  On device':'Camera  /  On device')
+    renderReading(reading,{body,child,note,row})
+    const {options}=guideHint({scan:reading})
+    if(options.length){
+      title('Compare shapes in the guide')
+      const group=child(body,'div',null,'scan-options')
+      for(const code of options){
+        const entry=guideEntries.find(item=>item.code===code)
+        child(group,'button',entry.name).onclick=()=>show('guide',code)
+      }
+    }
+    if(reading.example)button('Try another spot',()=>show('scan'),true)
+    else{
+      button('Resume live scan',close,true)
+      if(!d.demo&&d.source){
+        child(body,'h2',(d.station||'Station')+' · '+shortTime(d.observed)+(stale()?' · Stale':''),'scan-rule')
+        if(!d.clouds.length)note(d.skyCondition)
+        for(const l of d.clouds)row(l.cover+(l.type?' · '+l.type:''),l.baseFt>0?height(l.baseFt)+' AGL':'No reported base')
+        note('These are station observations. The camera cannot measure cloud height or match this patch to a reported layer.')
+      }
+    }
   }else if(view==='guide'){
     openView('Cloud field guide',sub)
-    appendGuide(body,{data:d,metric:state.metric,scan:lastScan,initial:d.clouds[state.selected]?.type})
+    appendGuide(body,{data:d,metric:state.metric,scan:lastScan,initial:message||d.clouds[state.selected]?.type})
     button('Cloud profile',()=>show('cloud'))
   }else if(view==='cloud'){
     openView('Cloud profile',sub)
@@ -554,16 +682,9 @@ function show(view,message){
     title('Cloud simulation')
     note(simStatus()+'. Generated clouds use reported coverage and height. Their shapes, locations and drift are illustrative. The camera scan samples only the actual video.')
     if(!worldError)check('Generate clouds',layers.sim,()=>{toggle('sim');show('cloud')})
-    title('Camera scan · Experimental')
-    note('Aim at unobstructed daylight sky. This local color and texture check samples the center of the camera image. No frames are saved or uploaded.')
-    if(stream){
-      const result=child(body,'p')
-      button('Scan sky',()=>{
-        const v=lastScan=analyzeSky(video)
-        result.textContent=v.label+(v.fraction==null?'':' · '+Math.round(v.fraction*100)+'% of crop appears cloudy')+'. '+v.detail
-      },true)
-    }else if(xrSupport.vr&&!isPhone())note('Use the illustrated guide in your headset. Camera scans require a phone camera.')
-    else button('Start camera',()=>{close();camera()},true)
+    title('On-device cloud scan')
+    note('Check the daylight sky by color and texture. Tap a cloud to inspect a single patch. The scanner uses only camera pixels.')
+    button('Open cloud scan',()=>show('scan'),true)
     check('Show layer labels',layers.cloud,v=>layers.cloud=v)
   }else if(view==='forecast'){
     openView('Hourly forecast',d.demo?sub:'NWS '+(d.office||'')+'  /  '+(d.location||d.station||'GPS'))
@@ -621,6 +742,7 @@ function show(view,message){
     button('Weather source',()=>show('location'))
   }else if(view==='settings'){
     openView('Display settings')
+    button('Cloud scan · On device',()=>show('scan'))
     check('Metric units',state.metric,v=>{state.metric=v;prefs.set('metric',v)})
     check('Horizon & compass sectors',layers.horizon,()=>toggle('horizon'))
     if(!worldError)check('Simulate cloud layers',layers.sim,()=>toggle('sim'))
@@ -638,7 +760,7 @@ function show(view,message){
     openView('XRWX 2.2','Armani Cassel  /  Sky viewer')
     note('XRWX requests your location after five seconds for nearby observations, alerts and forecasts. Tap Skip to stay in the demo or Live here to locate immediately. Select the station for manual lookup. Start camera enables the rear camera and motion sensors.')
     note('Sim generates cloud layers from METAR coverage and height. Their appearance and placement are illustrative. Measure shows the original one-mile reference cylinder when 3D is available.')
-    note('Tap the sky for the cloud profile and experimental scan. Tap the heading to align north. Tap the wind dial for surface wind details.')
+    note('With Scan active, tap a cloud for an on-device daylight reading. Turn Scan off to tap the sky for the station profile. Tap the heading to align north or the wind dial for surface wind details.')
     note('Measure estimates horizontal distance using a flat base and the elevation angle. Terrain and actual bases vary. Tap the reticle to freeze the estimate.')
     note('Data from AviationWeather.gov, the National Weather Service and NOAA NESDIS. Independent demonstration for exploration only. Do not rely on it for navigation, flight decisions or warnings.')
     button('Choose weather source',()=>show('location'),true)
@@ -700,6 +822,7 @@ function openRequestedView(){
   if(panel.open)return
   if(params.get('view')==='sim'&&!layers.sim&&!worldError)toggle('sim')
   if(params.get('view')==='guide')show('guide')
+  if(params.get('view')==='scan')show('scan')
   if(params.get('view')==='fronts'&&!layers.fronts)toggle('fronts')
 }
 if(station&&/^[a-z][a-z0-9]{3}$/i.test(station)){
@@ -709,7 +832,7 @@ if(station&&/^[a-z][a-z0-9]{3}$/i.test(station)){
   })
 }else{
   const view=params.get('view')
-  if(['demo','guide','fronts'].includes(view))startup.cancel()
+  if(['demo','scan','guide','fronts'].includes(view))startup.cancel()
   if(view==='sim')manualSim=true
   openRequestedView()
   startup.sync()
