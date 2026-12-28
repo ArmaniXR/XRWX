@@ -202,7 +202,13 @@ export async function mountWorld({state,pose,invalidate,lost}){
         clouds.update(state.data,quality);resize(w,h)
       }
     }else{lastSample=poor=0}
-    if(!paint&&!dirty&&(!decks||!state.animate||!state.data.windKt||time-lastDraw<period))return
+    if(!paint&&!dirty){
+      const {windDir,windKt,windVariable}=state.data
+      // Avoid a continuous GPU loop when a VRB or missing direction
+      // leaves the generated layer still. Camera motion still repaints.
+      if(!decks||!state.animate||!(windKt>0)||windVariable||
+        !Number.isFinite(windDir)||time-lastDraw<period)return
+    }
     lastDraw=time;paint=false
     aimCamera(scene.camera,pose,w/h)
     if(decks)clouds.tick(time,state.animate)

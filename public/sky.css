@@ -167,7 +167,7 @@ code{display:block;line-height:1.7;word-break:break-word;font:13px/1.65 ui-monos
   .mark{width:20px}
   #location{max-width:115px;padding-left:5px}
   #place,#condition{font-size:12px}
-  #camera span,#station,#office,#forecast svg:last-child,#summary svg,.conditions #obs,#forecast span,.logo .mark{display:none}
+  #camera span,#office,#forecast svg:last-child,#summary svg,.conditions #obs,#forecast span,.logo .mark{display:none}
   .primary,.square{min-width:39px;height:38px;padding:0}
   #source{top:calc(var(--top) + 46px);font-size:9px;padding:6px 9px}
   #heading{font-size:18px}
@@ -290,12 +290,20 @@ code{display:block;line-height:1.7;word-break:break-word;font:13px/1.65 ui-monos
   #feeds button{min-height:26px;font-size:10px;padding:5px 9px}
   #surface{max-height:none;max-width:72%}
   #condition{max-width:13vw}
-  #location{max-width:16vw}
+  #location{max-width:min(22vw,145px);gap:4px}
+  #location #station{font:600 9px/1.15 ui-monospace,Menlo,monospace;letter-spacing:0;white-space:nowrap;margin-top:2px;color:#e3f2ff}
   nav button{width:clamp(47px,8.6vw,72px)}
 }
 @media(max-height:500px) and (max-width:625px){
-  #location,#summary .conditions>span:last-child{display:none}
-  #compass{left:43%}
+  #location{max-width:126px}
+  #location #place,#summary .conditions>span:last-child{display:none}
+  #compass{left:50%;width:27vw}
+}
+@media(max-height:500px) and (max-width:539px){
+  .identity .logo{display:none}
+  #location{padding:0}
+  #location:before{display:none}
+  #compass{left:43%;width:23vw}
 }
 
 #dial.raise{top:calc(50% - min(17vh,124px))}
