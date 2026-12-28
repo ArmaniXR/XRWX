@@ -1,4 +1,5 @@
 import {mountWorld} from './world.js'
+import {locationCountdown} from './location.js'
 import {appendGuide,xrGuide,guideImage} from './guide.js'
 import {createBoundaries} from './boundaries.js'
 import {getWeather,demoWeather} from './weather.js'
@@ -45,6 +46,20 @@ function simStatus(){
 }
 let skyCanvas,tape,mode='',timeout,stream,request,query,freeze=null
 let failed=false,immersive=false,xrSupport={},cameraPending=false
+const startup=locationCountdown({
+  visible:()=>!document.hidden&&!panel.open&&!cameraPending&&!immersive,
+  display(seconds){
+    $('locationPrompt').hidden=!seconds
+    if(!seconds)return
+    $('locationSeconds').textContent=seconds
+    $('locationArc').setAttribute('stroke-dashoffset',5-seconds)
+  },
+  locate
+})
+$('cancelLocation').onclick=()=>{
+  startup.cancel()
+  notice('Staying in demo. Tap Live here for local weather.',2800)
+}
 let rawPose=null,offset=0,calibrated=false,absoluteAt=0,tracking=false
 let fov=Number(prefs.get('fov'))||68,dirty=true,lastFrame=0
 const degrees=n=>String(Math.round(wrap(n))%360).padStart(3,'0')+'°'
@@ -286,7 +301,7 @@ function stopCamera(){
 async function camera(){
   if(stream)return stopCamera()
   if(!navigator.mediaDevices?.getUserMedia)return notice('Camera access requires a supported browser on HTTPS.')
-  cameraPending=true;refreshHUD()
+  cameraPending=true;startup.sync();refreshHUD()
   // Start permission requests within the same user gesture for mobile Safari.
   startMotion()
   try{
@@ -296,11 +311,10 @@ async function camera(){
     video.srcObject=stream;video.hidden=false;refreshHUD();await video.play()
     stream?.getVideoTracks()[0]?.addEventListener('ended',stopCamera,{once:true})
     resize()
-    if(state.data.demo&&!request&&!seeking)locate()
   }catch{
     stopCamera()
     notice('Camera unavailable. Check site permissions or drag the demo sky.')
-  }finally{cameraPending=false;refreshHUD()}
+  }finally{cameraPending=false;startup.sync();refreshHUD()}
 }
 function useData(d){
   const same=state.data.lat===d.lat&&state.data.lon===d.lon
@@ -344,6 +358,7 @@ async function load(point,auto=false){
   }
 }
 function locate(){
+  startup.cancel()
   if(seeking)return
   close()
   const key=++locating
@@ -352,8 +367,7 @@ function locate(){
   const fallback=()=>{
     if(key!==locating)return
     seeking=false;refreshHUD()
-    show('location')
-    note('Location unavailable. Choose a station or allow location access in your browser.')
+    show('location','Location unavailable. Allow location access and try again, or enter an airport station below.')
   }
   if(!navigator.geolocation)return fallback()
   try{
@@ -365,6 +379,7 @@ function locate(){
   }catch{fallback()}
 }
 function selectPoint(point){
+  startup.cancel()
   locating++;seeking=false;close()
   if(point)load(point)
   else demo()
@@ -382,6 +397,7 @@ setInterval(()=>{
   if(panel.open&&mode==='alerts'&&!state.data.demo&&(expired()||alerts().length!==state.data.alerts.length))show(mode)
 },30000)
 document.addEventListener('visibilitychange',()=>{
+  startup.sync()
   if(document.hidden&&stream)stopCamera()
   if(!document.hidden){resize();if(expired())refresh();if(layers.fronts){refreshHUD();boundaries.refresh()}}
 })
@@ -455,7 +471,7 @@ function slider(name,value,min,max,unit,fn){
 }
 function close(){if(panel.open)panel.close();mode=''}
 $('close').onclick=close
-panel.addEventListener('close',()=>{if(!panel.open)mode=''})
+panel.addEventListener('close',()=>{if(!panel.open){mode='';startup.sync()}})
 panel.onclick=e=>{
   const r=panel.getBoundingClientRect()
   if(e.target===panel&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))close()
@@ -464,15 +480,16 @@ function openView(heading,sub){
   $('title').textContent=heading
   $('eyebrow').textContent=sub||'XRWX  /  Sky viewer'
 }
-function show(view){
+function show(view,message){
   const d=state.data
   const sub=[d.demo?'Sample':d.station||'GPS',d.location||d.site].filter(Boolean).join('  /  ')
   const previous=mode===view?panel.scrollTop:0
   mode=view
   body.replaceChildren()
   if(view==='location'){
+    startup.cancel()
     openView('Weather source')
-    note(d.demo?'The sky demo uses a sample Shreveport observation and an illustrative sky. Switch to a live source below.':'Current point · '+d.lat.toFixed(4)+', '+d.lon.toFixed(4)+'  ·  '+(d.station||'No station'))
+    note(message||(d.demo?'The sky demo uses a sample Shreveport observation and an illustrative sky. Switch to a live source below.':'Current point · '+d.lat.toFixed(4)+', '+d.lon.toFixed(4)+'  ·  '+(d.station||'No station')))
     button('Get live weather here',locate,true)
     note('XRWX sends your coordinates to its weather server for nearby observations, forecasts and alerts. You can also choose an airport without GPS.')
     title('Airport station')
@@ -619,7 +636,7 @@ function show(view){
     button('About XRWX',()=>show('about'))
   }else{
     openView('XRWX 2.2','Armani Cassel  /  Sky viewer')
-    note('Tap Live here for local observations, alerts and forecast. Tap Start camera for the rear camera and motion sensors. Selecting the station opens manual lookup.')
+    note('XRWX requests your location after five seconds for nearby observations, alerts and forecasts. Tap Skip to stay in the demo or Live here to locate immediately. Select the station for manual lookup. Start camera enables the rear camera and motion sensors.')
     note('Sim generates cloud layers from METAR coverage and height. Their appearance and placement are illustrative. Measure shows the original one-mile reference cylinder when 3D is available.')
     note('Tap the sky for the cloud profile and experimental scan. Tap the heading to align north. Tap the wind dial for surface wind details.')
     note('Measure estimates horizontal distance using a flat base and the elevation angle. Terrain and actual bases vary. Tap the reticle to freeze the estimate.')
@@ -629,6 +646,7 @@ function show(view){
     link.href='https://forms.gle/KLKyTmUQWibkPt5Z7';link.target='_blank';link.rel='noopener noreferrer'
   }
   if(!panel.open)panel.showModal()
+  startup.sync()
   panel.scrollTop=previous
 }
 
@@ -649,10 +667,10 @@ async function enter(xrMode){
           status:[d.demo?'Sample':stale()?'Stale':d.source||'No METAR',shortTime(d.observed),layers.sim&&world?simStatus():'',layers.goes?goes.status+' '+goes.time:''].filter(Boolean).join(' · ')
         }
       },
-      onEnd(){world?.leave();immersive=false;resize();refreshHUD()},
+      onEnd(){world?.leave();immersive=false;startup.sync();resize();refreshHUD()},
       onError(e){notice(e.message)}
     })
-  }catch(e){world?.leave();immersive=false;resize();refreshHUD();notice(e.message||'Cannot enter XR on this device.')}
+  }catch(e){world?.leave();immersive=false;startup.sync();resize();refreshHUD();notice(e.message||'Cannot enter XR on this device.')}
 }
 // Some phones expose immersive VR with a viewer. Keep their rear camera
 // available alongside WebXR, even when that session type is advertised.
@@ -685,7 +703,14 @@ function openRequestedView(){
   if(params.get('view')==='fronts'&&!layers.fronts)toggle('fronts')
 }
 if(station&&/^[a-z][a-z0-9]{3}$/i.test(station)){
+  startup.cancel()
   load({station}).then(()=>{
     if(!state.data.demo&&state.data.station===station.toUpperCase())openRequestedView()
   })
-}else openRequestedView()
+}else{
+  const view=params.get('view')
+  if(['demo','guide','fronts'].includes(view))startup.cancel()
+  if(view==='sim')manualSim=true
+  openRequestedView()
+  startup.sync()
+}

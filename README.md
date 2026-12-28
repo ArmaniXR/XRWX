@@ -6,9 +6,11 @@ A green, aviation-inspired HUD for mobile cameras, desktop exploration and WebXR
 
 ## First look
 
-The viewer opens on a labeled Shreveport demo with a generated 3D sky, sample METAR and sample hourly forecast. Tap **Live here** on the main display to get GPS weather in one step. The browser may ask for location access. Select the station name for manual ICAO lookup or to return to the demo. A station chooses the airport as the forecast, warning and satellite point. With GPS, these layers use the observer’s location, with a separate nearby reporting station. GPS is a snapshot. Reselect it after moving.
+The viewer shows a five-second countdown over a labeled Shreveport demo, then requests your location. If the browser already has permission it can proceed immediately after the countdown. XRWX sends a snapshot of your coordinates to its weather server for the nearest available observation, forecast and alerts. Tap **Live here** to start early or update your position after moving. Tap **Skip** to stay in the demo.
 
-Choose **Start camera** for the rear lens and motion sensors. The horizon is gravity-referenced to the displayed screen orientation, including either landscape direction. Yaw smoothing is independent of pitch and roll. In the demo this also requests nearby weather. If a permission is unavailable, select a station or drag the view. Tap the heading for sensor controls, field of view and true-north alignment. A browser compass can use magnetic north. Set true north manually when precision matters.
+Select the station name for manual ICAO lookup. If location access fails, the station picker opens automatically. With a station selected, forecasts, warnings and satellite imagery use the airport's position. A direct station link or a [demo link](https://xrwx.onrender.com/?view=demo) bypasses the countdown.
+
+Choose **Start camera** for the rear lens and motion sensors. The horizon is gravity-referenced to the displayed screen orientation, including either landscape direction. Yaw smoothing is independent of pitch and roll. The countdown pauses during camera setup and while the app is in the background. If a permission is unavailable, select a station or drag the view. Tap the heading for sensor controls, field of view and true-north alignment. A browser compass can use magnetic north. Set true north manually when precision matters.
 
 | Control | What it shows |
 | --- | --- |
