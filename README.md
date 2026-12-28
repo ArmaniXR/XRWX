@@ -1,4 +1,4 @@
-# XRWX 2.1 · Sky Viewer
+# XRWX 2.2 · Sky Viewer
 
 A green, aviation-inspired HUD for mobile cameras, desktop exploration and WebXR. Based on Armani Cassel’s 2024 XRWX project.
 
@@ -6,22 +6,32 @@ A green, aviation-inspired HUD for mobile cameras, desktop exploration and WebXR
 
 ## First look
 
-The viewer opens on a labeled Shreveport demo with an illustrative generated sky, sample METAR and sample hourly forecast. The background without a camera is always illustrative. Select the location name for an ICAO station or GPS. A station chooses the airport as the forecast, warning and satellite point. With GPS, these layers use the observer’s location, with a separate nearby reporting station. GPS is a snapshot. Reselect it after moving.
+The viewer opens on a labeled Shreveport demo with a generated 3D sky, sample METAR and sample hourly forecast. Tap **Live here** on the main display to get GPS weather in one step. The browser may ask for location access. Select the station name for manual ICAO lookup or to return to the demo. A station chooses the airport as the forecast, warning and satellite point. With GPS, these layers use the observer’s location, with a separate nearby reporting station. GPS is a snapshot. Reselect it after moving.
 
-Choose **Start camera** for the rear lens and motion sensors. In the demo this also requests nearby weather. If a permission is unavailable, select a station or drag the view. Tap the heading for sensor controls, field of view and true-north alignment. A browser compass can use magnetic north. Set true north manually when precision matters.
+Choose **Start camera** for the rear lens and motion sensors. The horizon is gravity-referenced to the displayed screen orientation, including either landscape direction. Yaw smoothing is independent of pitch and roll. In the demo this also requests nearby weather. If a permission is unavailable, select a station or drag the view. Tap the heading for sensor controls, field of view and true-north alignment. A browser compass can use magnetic north. Set true north manually when precision matters.
 
 | Control | What it shows |
 | --- | --- |
+| Live here | A single tap retrieves an observer position, METAR, forecast and alerts. If location permission fails, manual station selection stays available. |
+| Sim | Generates cloud decks at reported heights in A-Frame. Enabled initially for the sample, optional over live weather and camera. Tap Clouds separately to show or hide height labels. |
 | Heading | Tap to align north and toggle the zero-elevation ring. Sixteen sectors span the horizon. Looking above or below it moves the band offscreen. |
 | Book | Ten illustrated cloud genera with daylight, dusk and night views, comparison pairs and an altitude ruler for station layers. |
 | Fronts | Current WPC analysis around the selected point, even in the demo. Tap the status to reopen the map. Select a boundary in the list to highlight its bearing span and nearest point on the horizon. In manual mode, use **Look toward** to turn the sky. |
-| Wind | Surface particles fade above the horizon. Tap the dial to see the components along and across your current heading. The vane points downwind with barbs at the source. Tap the dial for details. No assumed flow for VRB or calm. |
+| Wind | Surface particles fade above the horizon. Tap the dial to see the components along and across your current heading. The vane points downwind with barbs at the source. No assumed flow for VRB or calm. |
 | Clouds | Symbols show reported coverage and airport base height. Tap the sky to pick a deck or run a camera scan. |
 | Alerts | Active NWS alerts at the selected point. Open the banner for severity, instructions and a north-up outline where supplied. The demo can display a clearly marked simulated area. |
 | GOES | Latest available NOAA NESDIS East/West GeoColor image, even in demo mode. Tap its status for the north-up map, opacity and projection altitude. |
-| Measure | Horizontal range in miles or km, using the selected base divided by the tangent of elevation. Tap the reticle to freeze or release. Below 2° the estimate is hidden. |
+| Measure | Horizontal range in miles or km, using the selected base divided by the tangent of elevation. The green one-mile reference cylinder reaches the selected base in 3D. Tap the reticle to freeze or release the range estimate. Below 2° the estimate is hidden. |
 | Forecast | Interactive hourly temperature, precipitation probability and sky cover in local 24-hour time. Tap an hour to inspect it. |
 | Temperature | Observation, dew point, visibility, altimeter, reporting station and raw METAR when available. |
+
+## A-Frame scene and mobile performance
+
+The embedded scene uses [A-Frame 1.7.1](https://aframe.io/docs/1.7.0/introduction/installation.html), loaded from the official CDN with a pinned jsDelivr fallback. The camera uses the same roll, pitch and heading as the instrument layer. Only the ground portion of the existing meadow illustration is sampled in the 3D demo. No live camera frame goes into the scene. If A-Frame or WebGL is unavailable, 2D instruments continue with an illustrated demo, and supported devices retain basic WebXR.
+
+Simulation uses a seeded texture atlas and spatially distributed cloud patches in a single mesh. Positions, lighting and wind-driven drift are illustrative. A clear report, missing height or vertical visibility contributes no generated deck. Camera startup switches generated clouds off so users can opt in explicitly. The reference cylinder and the sky use the same scale. One scene unit represents one kilometre inline, converted to metres in XR.
+
+Touch and lower-power devices use smaller textures and a capped 1,000-pixel 3D viewport on the long side. Idle frames skip rendering. Sustained slowdown reduces quality and drift cadence. Turning Sim off releases generated cloud resources. Motion preferences can pause drift and wind particles.
 
 ## Headsets
 
@@ -48,7 +58,7 @@ The mini guide uses original illustrations and descriptions inspired by [shrimbl
 
 ## Run and deploy
 
-Use Node 22. Run `npm test` and `npm start`. There are no runtime packages or build tools. Open http://localhost:3000 on the same machine. Use HTTPS on phones and headsets. Render can use `npm install` and `node server.js`, with its supplied PORT. Set WEATHER_USER_AGENT to an identifying contact if desired.
+Use Node 22. Run `npm test` and `npm start`. There are no server package dependencies or build tools. The client downloads the pinned A-Frame runtime over HTTPS. Open http://localhost:3000 on the same machine. Use HTTPS on phones and headsets. Render can use `npm install` and `node server.js`, with its supplied PORT. Set WEATHER_USER_AGENT to an identifying contact if desired.
 
 - `/api/fronts` serves a shared NOAA WPC analysis without sending any location data.
 - `/api/health` returns the release version.

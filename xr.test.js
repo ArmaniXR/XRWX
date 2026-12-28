@@ -68,7 +68,7 @@ test('pointer rays correctly transform from a translated and rotated visor', () 
   assert.equal(hit(780,35),null)
 })
 
-async function mockXR(t,mode='immersive-ar') {
+async function mockXR(t,mode='immersive-ar',af=null) {
   const space = new EventTarget()
   const session = new EventTarget()
   const views = [0, 1].map(eye => ({ eye, projectionMatrix: I, transform: { inverse: { matrix: I } } }))
@@ -105,13 +105,19 @@ async function mockXR(t,mode='immersive-ar') {
   replace(globalThis, 'XRWebGLLayer', class {
     getViewport(view) { return { x: view.eye * 800, y: 0, width: 800, height: 800 } }
   })
+  const poses=[]
+  if (af) {
+    replace(globalThis, 'AFRAME', {THREE:af.THREE})
+    render=af.render
+    layers.sim=false
+  }
   let time = 0
   const tick = matrix => render(time += 40, {
     getViewerPose: () => ({ transform: { matrix }, views })
   })
   const guide = [{code:'Cu',name:'Cumulus',description:'Heaps'},{code:'St',name:'Stratus',description:'Layer'}]
   const control = await startXR({
-    mode, getState: () => ({layers,guide,front: layers.fronts?'Cold front 30 mi':''}),
+    mode, scene: af?.scene, onPose:(...args)=>poses.push(args), getState: () => ({layers,guide,front: layers.fronts?'Cold front 30 mi':''}),
     guideImage: code=>'test:'+code,
     onToggle: id=>{toggles.push(id);layers[id]=!layers[id]},
     draw: (_, w, h, pose) => draws.push(pose.heading),
@@ -124,7 +130,7 @@ async function mockXR(t,mode='immersive-ar') {
       inputSource:source,frame:{getPose:()=>({transform:{matrix:rayAt(x,y)}})}
     }))
   }
-  return {space,session,draws,viewports,tick,control,ended:()=>ended,colors,press,toggles,layers,text,transient,images}
+  return {space,session,poses,draws,viewports,tick,control,ended:()=>ended,colors,press,toggles,layers,text,transient,images}
 }
 
 test('headset waits for a level north selection, tracks, resets and cleans up', async t => {
@@ -202,5 +208,110 @@ test('visionOS transient pinch selects initial gaze target despite hand movement
   pinch(390,605)
   pinch(560,280)
   assert.deepEqual(toggles,['fronts','fronts'])
+  await control.end()
+})
+
+// Small renderer doubles exercise the A-Frame path without WebGL or a browser.
+function mockScene() {
+  class Vector {
+    constructor(...values) { this.values = values }
+    set(...values) { this.values = values }
+    fromArray(values) { this.values = [...values] }
+    copy(v) { this.fromArray(v.values) }
+    clone() { return new Vector(...this.values) }
+  }
+  class Resource {
+    constructor(options) { Object.assign(this,options) }
+    dispose() { this.disposed = true }
+  }
+  const THREE = {
+    Matrix4: Vector, Vector2: Vector, Vector4: Vector, CanvasTexture: Resource,
+    PlaneGeometry: Resource, ShaderMaterial: Resource,
+    Mesh: class { constructor(geometry,material) { Object.assign(this,{geometry,material}) } }
+  }
+  const previous = () => {}
+  const world = {
+    onBeforeRender: previous, children: new Set(), background: 'inline-sky',
+    add(mesh) { this.children.add(mesh) },
+    remove(mesh) { this.children.delete(mesh) }
+  }
+  const camera = {
+    position:new Vector(0,0,0), scale:new Vector(1,1,1), quaternion:new Vector(0,0,0,1),
+    fov:64, zoom:1, near:.005, far:150,
+    updateMatrixWorld() {}, updateProjectionMatrix() {}
+  }
+  let alpha = 1, frame
+  const xr = {
+    enabled: false, cameraAutoUpdate: false,
+    setReferenceSpaceType(name) { this.type = name },
+    async setSession(session) { this.space = await session.requestReferenceSpace(this.type) },
+    getReferenceSpace() { return this.space },
+    getFrame() { return frame }
+  }
+  const scene = { object3D:world, camera, renderer: {
+    domElement:new EventTarget(), xr, getClearAlpha:()=>alpha, setClearAlpha:a=>alpha=a
+  }}
+  function render(time, xrFrame) {
+    frame = { ...xrFrame, predictedDisplayTime: time }
+    world.onBeforeRender()
+    frame = null
+  }
+  return {scene, THREE, previous, render}
+}
+
+test('A-Frame renders the angular sky and 2 m menu once per XR frame and restores the inline scene', async t=>{
+  const af = mockScene()
+  const {object3D: world, renderer, camera} = af.scene
+  const {tick, press, poses, toggles, text, ended, control, space, viewports} = await mockXR(t,'immersive-ar',af)
+  assert.equal(renderer.xr.enabled,true)
+  assert.equal(renderer.xr.cameraAutoUpdate,true)
+  assert.equal(renderer.getClearAlpha(),0)
+  assert.equal(world.background,null)
+  const [sky,hud] = [...world.children]
+  assert.ok(sky.renderOrder<hud.renderOrder)
+  assert.equal(sky.material.depthWrite,false)
+  assert.equal(sky.visible,false)
+  tick(EAST)
+  assert.deepEqual(poses[0].slice(1),[null,EAST,40,false])
+  press(390,300)
+  tick(I)
+  assert.equal(poses[1][0].heading,270)
+  assert.equal(poses[1][1],90)
+  assert.equal(sky.material.uniforms.plane.value.values[1],0)
+  assert.equal(hud.material.uniforms.plane.value.values[1],.5)
+  press(390,300)
+  tick(I)
+  assert.ok(text.includes('Simulated clouds'))
+  press(335,510)
+  assert.deepEqual(toggles,['sim'])
+  space.dispatchEvent(new Event('reset'))
+  tick(I)
+  assert.equal(poses.at(-1)[1],null)
+  assert.deepEqual(viewports,[])
+  camera.position.set(2,3,4)
+  camera.fov=100
+  await control.end()
+  assert.equal(world.children.size,0)
+  assert.equal(ended(),1)
+  assert.equal(renderer.xr.enabled,false)
+  assert.equal(renderer.xr.cameraAutoUpdate,false)
+  assert.equal(world.onBeforeRender,af.previous)
+  assert.equal(world.background,'inline-sky')
+  assert.equal(renderer.getClearAlpha(),1)
+  assert.equal(camera.far,150)
+  assert.equal(camera.fov,64)
+  assert.deepEqual(camera.position.values,[0,0,0])
+  for (const mesh of [sky,hud]) {
+    assert.ok(mesh.geometry.disposed && mesh.material.disposed)
+    assert.ok(mesh.material.uniforms.pixels.value.disposed)
+  }
+})
+
+test('A-Frame VR preserves its opaque sky and reports the correct blend mode', async t=>{
+  const af = mockScene()
+  const {tick,poses,control} = await mockXR(t,'immersive-vr',af)
+  tick(I)
+  assert.equal(poses[0][4],true)
+  assert.equal(af.scene.object3D.background,'inline-sky')
   await control.end()
 })
