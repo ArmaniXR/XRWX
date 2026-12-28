@@ -28,7 +28,8 @@ const boundaries=createBoundaries(state,pose,()=>{
 })
 let lastScan=null,world=null,worldError=false,lastSensor=null
 let locating=0,seeking=false,manualSim=false
-function noWorld(){
+function noWorld(reason){
+  if(reason instanceof Error)console.warn('3D scene unavailable:',reason.message)
   world=null;worldError=true;layers.sim=false
   $('volume').classList.remove('active')
   $('volume').replaceChildren()
@@ -179,7 +180,7 @@ function frame(time){
   if(immersive||document.hidden)return
   const {c,w,h}=skyCanvas
   if(world){
-    try{world.draw(time,w,h,dirty)}catch{noWorld()}
+    try{world.draw(time,w,h,dirty)}catch(error){noWorld(error)}
   }
   if(!dirty&&(time-lastFrame<30||!(layers.wind&&state.animate&&state.data.windKt&&state.data.windDir!=null)))return
   lastFrame=time
@@ -592,7 +593,7 @@ function show(view){
   }else if(view==='headset'){
     openView('Mixed reality','XRWX  /  WebXR')
     note('Choose a location, then face a known true north at eye level before entering. Pinch or pull the trigger once to align. Select again for layers, the cloud guide or realignment.')
-    row('Scene',world?'A-Frame 1.7.1':worldError?'Basic WebXR':'Starting A-Frame…')
+    row('Scene',world?'A-Frame 1.8.0':worldError?'Basic WebXR':'Starting A-Frame…')
     row('Pass-through AR',xrSupport.ar?'Available':'Unavailable')
     row('Immersive VR',xrSupport.vr?'Available':'Unavailable')
     if(xrSupport.ar)button('Enter mixed reality',()=>enter('immersive-ar'),true)

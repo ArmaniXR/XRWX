@@ -5,8 +5,8 @@ import {createClouds} from './clouds.js'
 const DEG=Math.PI/180
 export const MILE=1.609344
 export const AFRAME_URLS=[
-  'https://aframe.io/releases/1.7.1/aframe.min.js',
-  'https://cdn.jsdelivr.net/npm/aframe@1.7.1/dist/aframe-master.min.js'
+  'https://aframe.io/releases/1.8.0/aframe.min.js',
+  'https://cdn.jsdelivr.net/npm/aframe@1.8.0/dist/aframe-master.min.js'
 ]
 export function aimCamera(camera,{pitch,heading,roll,hfov},aspect){
   const vfov=2*Math.atan(Math.tan(hfov*DEG/2)/aspect)/DEG
@@ -94,6 +94,7 @@ async function runtime(){
       document.head.append(script)
     })
     if(globalThis.AFRAME)return globalThis.AFRAME
+    if(globalThis.customElements?.get('a-node'))break
   }
   throw Error('Unable to load A-Frame')
 }

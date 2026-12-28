@@ -27,7 +27,7 @@ Choose **Start camera** for the rear lens and motion sensors. The horizon is gra
 
 ## A-Frame scene and mobile performance
 
-The embedded scene uses [A-Frame 1.7.1](https://aframe.io/docs/1.7.0/introduction/installation.html), loaded from the official CDN with a pinned jsDelivr fallback. The camera uses the same roll, pitch and heading as the instrument layer. Only the ground portion of the existing meadow illustration is sampled in the 3D demo. No live camera frame goes into the scene. If A-Frame or WebGL is unavailable, 2D instruments continue with an illustrated demo, and supported devices retain basic WebXR.
+The embedded scene uses [A-Frame 1.8.0](https://aframe.io/docs/1.8.0/introduction/installation.html), loaded from the official CDN with a pinned jsDelivr fallback. The camera uses the same roll, pitch and heading as the instrument layer. Only the ground portion of the existing meadow illustration is sampled in the 3D demo. No live camera frame goes into the scene. If A-Frame or WebGL is unavailable, 2D instruments continue with an illustrated demo, and supported devices retain basic WebXR.
 
 Simulation uses a seeded texture atlas and spatially distributed cloud patches in a single mesh. Positions, lighting and wind-driven drift are illustrative. A clear report, missing height or vertical visibility contributes no generated deck. Camera startup switches generated clouds off so users can opt in explicitly. The reference cylinder and the sky use the same scale. One scene unit represents one kilometre inline, converted to metres in XR.
 
