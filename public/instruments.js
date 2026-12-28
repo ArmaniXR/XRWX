@@ -12,22 +12,7 @@ export function groundRange(ft,pitch){
 export const heightLabel=(ft,metric)=>ft==null?'—':Math.round(ft*(metric ? .3048 : 1)).toLocaleString('en-US')+(metric?' m':' ft')
 export const rangeLabel=(m,metric)=>m==null?'—':(m/(metric?1000:1609.344)).toFixed(2)+(metric?' km':' mi')
 
-// Device coordinates to an east/north/up basis, along the back lens (-Z).
-// Heading is undefined at the zenith. Keep the last horizontal bearing then.
-export function phonePose(event,screenAngle=0,last=0) {
-  const {alpha,beta,gamma,webkitCompassHeading:compass}=event
-  if(![beta,gamma].every(Number.isFinite))return null
-  const a=(alpha||0)*deg,b=beta*deg,g=gamma*deg
-  const x=-Math.cos(a)*Math.sin(g)-Math.sin(a)*Math.sin(b)*Math.cos(g)
-  const y=-Math.sin(a)*Math.sin(g)+Math.cos(a)*Math.sin(b)*Math.cos(g)
-  const z=-Math.cos(b)*Math.cos(g)
-  const absolute=Number.isFinite(compass)&&compass>=0
-  const yaw=absolute?compass:Math.atan2(x,y)/deg
-  return {heading:Math.abs(z)>.9995?last:wrap(yaw),
-    pitch:Math.asin(clamp(z,-1,1))/deg,
-    roll:delta(Math.atan2(Math.cos(b)*Math.sin(g),Math.sin(b))/deg-screenAngle),
-    reference:absolute?'Device compass':event.absolute&&alpha!=null?'Absolute':'Relative'}
-}
+export {phonePose} from './attitude.js'
 
 function line(c,x,y,u,v){c.beginPath();c.moveTo(x,y);c.lineTo(u,v);c.stroke()}
 function circle(c,x,y,r,fill=false){c.beginPath();c.arc(x,y,r,0,tau);fill?c.fill():c.stroke()}

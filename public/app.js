@@ -1,3 +1,4 @@
+import {mountWorld} from './world.js'
 import {appendGuide,xrGuide,guideImage} from './guide.js'
 import {createBoundaries} from './boundaries.js'
 import {getWeather,demoWeather} from './weather.js'
@@ -15,7 +16,7 @@ const prefs={
 }
 const state={
   data:demoWeather, selected:0, metric:prefs.get('metric')==='true',
-  layers:{wind:true,cloud:true,alerts:false,goes:false,range:false,fronts:false,horizon:prefs.get('horizon')!=='false'},
+  layers:{sim:true,wind:true,cloud:true,alerts:false,goes:false,range:false,fronts:false,horizon:prefs.get('horizon')!=='false'},
   animate:!matchMedia('(prefers-reduced-motion:reduce)').matches,
   goes:createGoes(satelliteChanged),plane:0
 }
@@ -25,7 +26,22 @@ const boundaries=createBoundaries(state,pose,()=>{
   refreshHUD()
   if(panel.open&&mode==='fronts')show(mode)
 })
-let lastScan=null
+let lastScan=null,world=null,worldError=false,lastSensor=null
+let locating=0,seeking=false,manualSim=false
+function noWorld(){
+  world=null;worldError=true;layers.sim=false
+  $('volume').classList.remove('active')
+  $('volume').replaceChildren()
+  refreshHUD()
+  if(panel.open&&['headset','cloud','settings'].includes(mode))show(mode)
+}
+function simStatus(){
+  if(worldError)return 'Simulation unavailable'
+  if(!world)return 'Loading 3D scene…'
+  if(!layers.sim)return 'Simulation off'
+  const n=world.count
+  return n?'Simulated · '+n+(n===1?' layer':' layers'):'No reported cloud bases'
+}
 let skyCanvas,tape,mode='',timeout,stream,request,query,freeze=null
 let failed=false,immersive=false,xrSupport={},cameraPending=false
 let rawPose=null,offset=0,calibrated=false,absoluteAt=0,tracking=false
@@ -60,6 +76,7 @@ function resize(){
   skyCanvas=canvasSize(scene)
   tape=canvasSize($('tape'))
   const {w,h}=skyCanvas
+  world?.resize(w,h)
   // Field of view along the longer axis, adjusted for object-fit:cover crop.
   const aspect=video.videoWidth/video.videoHeight || w/h
   const long=fov
@@ -79,10 +96,17 @@ function daylight(d){
 }
 function refreshHUD(){
   const d=state.data
+  world?.sync(!!stream)
   $('sky').classList.toggle('live',!d.demo)
+  $('simulation').disabled=worldError
+  $('simulation').title=simStatus()
+  $('simulation').setAttribute('aria-description',simStatus())
+  $('simulation').querySelector('span').textContent=worldError?'No 3D':!world&&layers.sim?'3D…':'Sim'
   $('sky').classList.toggle('night',!d.demo&&!daylight(d))
   $('place').textContent=d.location||d.site||'Selected point'
-  $('station').textContent=[d.station||'GPS',d.flightCategory].filter(Boolean).join('  ·  ')
+  const sourceStatus=d.demo?'DEMO':failed?'FAILED':stale()?'STALE':!d.source?'NO METAR':query?.lat!=null?'GPS':'LIVE'
+  $('station').textContent=[d.station||'GPS',sourceStatus,d.flightCategory].filter(Boolean).join(' · ')
+  $('station').title=[sourceStatus,d.flightCategory].filter(Boolean).join(' · ')
   $('temp').textContent=temp(d.tempC)
   if(d.tempC!=null)child($('temp'),'em',state.metric?'C':'F')
   $('condition').textContent=d.errors.metar?'No recent observation':d.weather
@@ -97,8 +121,11 @@ function refreshHUD(){
   $('frontInfo').hidden=!layers.fronts
   $('frontInfo').textContent=boundaries.summary()
   $('frontInfo').style.setProperty('--front-color',state.front?.color||'#73ff8e')
-  $('source').classList.toggle('live',!d.demo&&!stale()&&!!d.source)
-  $('source').querySelector('span').textContent=request?'Updating…':d.demo?(stream?'Sample data':'Sky demo'):failed?'Update failed':stale()?'Stale data':!d.source?'No METAR':stream?'Live data':'Live · Sky grid'
+  const finding=seeking||!!request&&request.gps
+  $('source').classList.toggle('busy',!!finding)
+  $('source').disabled=!!finding
+  $('source').querySelector('span').textContent=seeking?'Locating':finding?'Loading':query?.lat!=null&&!failed&&!stale()?'GPS live':'Live here'
+  $('source').setAttribute('aria-busy',String(!!finding))
   $('camera').setAttribute('aria-pressed',!!stream)
   $('camera').querySelector('span').textContent=stream?'Stop camera':'Start camera'
   $('camera').setAttribute('aria-label',stream?'Stop camera':'Start camera')
@@ -149,14 +176,18 @@ function aimIllustration(w,h){
 }
 function frame(time){
   requestAnimationFrame(frame)
-  if(immersive||document.hidden||time-lastFrame<30||(!dirty&&!(layers.wind&&state.animate&&state.data.windKt&&state.data.windDir!=null)))return
-  lastFrame=time
+  if(immersive||document.hidden)return
   const {c,w,h}=skyCanvas
+  if(world){
+    try{world.draw(time,w,h,dirty)}catch{noWorld()}
+  }
+  if(!dirty&&(time-lastFrame<30||!(layers.wind&&state.animate&&state.data.windKt&&state.data.windDir!=null)))return
+  lastFrame=time
   c.clearRect(0,0,w,h)
-  drawSky(c,w,h,pose,state,false,!stream&&!state.data.demo)
+  drawSky(c,w,h,pose,state,false,!stream&&!state.data.demo&&(!world||!layers.sim))
   if(!dirty)return
   dirty=false
-  if(!stream&&state.data.demo)aimIllustration(w,h)
+  if(!world&&!stream&&state.data.demo)aimIllustration(w,h)
   else $('sky').style.transform=''
   const zenith=Math.abs(pose.pitch)>87
   $('heading').textContent=zenith?'—':degrees(pose.heading)
@@ -210,15 +241,19 @@ function orientation(e){
   if(!tracking)return
   if(e.type==='deviceorientationabsolute')absoluteAt=performance.now()
   else if(absoluteAt&&performance.now()-absoluteAt<1800)return
-  const p=phonePose(e,screen.orientation?.angle??window.orientation??0,rawPose?.heading)
+  const p=phonePose(e,screen.orientation?.angle??window.orientation??0,rawPose)
   if(!p)return
   const changed=rawPose&&rawPose.reference!==p.reference
   if(changed){calibrated=false;offset=0}
-  const k=rawPose&&!changed ? .34 : 1
+  lastSensor=e
+  const turn=delta(p.heading+offset-pose.heading)
+  const smooth=rawPose&&!changed&&Math.abs(turn)<60&&Math.abs(p.pitch)<85
   rawPose=p
-  pose.heading=wrap(pose.heading+k*delta(p.heading+offset-pose.heading))
-  pose.pitch+=k*(p.pitch-pose.pitch)
-  pose.roll=delta(pose.roll+k*delta(p.roll-pose.roll))
+  pose.heading=wrap(pose.heading+(smooth ? .34 : 1)*turn)
+  // Tilt is gravity-relative. Filtering Euler angles caused a moving horizon
+  // and a half-turn animation at orientation changes or zenith crossings.
+  pose.pitch=p.pitch
+  pose.roll=p.roll
   dirty=true
 }
 let motionVersion=0
@@ -226,7 +261,7 @@ function stopMotion(){
   motionVersion++
   tracking=false
   for(const type of ['deviceorientation','deviceorientationabsolute'])removeEventListener(type,orientation)
-  rawPose=null;calibrated=false;offset=0;pose.roll=0;absoluteAt=0;dirty=true
+  rawPose=null;lastSensor=null;calibrated=false;offset=0;pose.roll=0;absoluteAt=0;dirty=true
 }
 async function startMotion(){
   stopMotion()
@@ -256,10 +291,11 @@ async function camera(){
   try{
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920}},audio:false})
     if(immersive||document.hidden){stopCamera();return}
-    video.srcObject=stream;video.hidden=false;await video.play()
+    layers.sim=false;manualSim=false
+    video.srcObject=stream;video.hidden=false;refreshHUD();await video.play()
     stream?.getVideoTracks()[0]?.addEventListener('ended',stopCamera,{once:true})
     resize()
-    if(state.data.demo&&!request)locate()
+    if(state.data.demo&&!request&&!seeking)locate()
   }catch{
     stopCamera()
     notice('Camera unavailable. Check site permissions or drag the demo sky.')
@@ -269,6 +305,7 @@ function useData(d){
   const same=state.data.lat===d.lat&&state.data.lon===d.lon
   const old=state.data.clouds[state.selected]
   if(!same||d.demo!==state.data.demo)lastScan=null
+  if(d.demo!==state.data.demo&&!manualSim)layers.sim=!!d.demo&&!stream&&!worldError
   state.data=d
   state.selected=same?Math.max(0,d.clouds.findIndex(l=>l.cover===old?.cover&&l.baseFt===old?.baseFt)):0
   if(!same){freeze=null;state.plane=0}
@@ -286,6 +323,7 @@ function demo(){
 async function load(point,auto=false){
   request?.abort()
   const next=request=new AbortController()
+  next.gps=point.lat!=null&&!auto
   const timer=setTimeout(()=>next.abort(),18000)
   refreshHUD()
   try{
@@ -293,6 +331,7 @@ async function load(point,auto=false){
     if(request!==next)return
     query=point;failed=false
     useData(d)
+    if(next.gps)notice('Weather updated · '+(d.location||d.site||d.station||'GPS'),2500)
     if(!auto&&Object.keys(d.errors).length)notice(Object.values(d.errors).join(' · '),6000)
   }catch(e){
     if(request!==next)return
@@ -303,30 +342,34 @@ async function load(point,auto=false){
     if(request===next){request=null;refreshHUD()}
   }
 }
-let locating=0
 function locate(){
+  if(seeking)return
   close()
-  if(!navigator.geolocation)return show('location')
   const key=++locating
-  notice('Finding nearby stations…',6500)
-  navigator.geolocation.getCurrentPosition(({coords})=>{
+  request?.abort();request=null
+  seeking=true;refreshHUD()
+  const fallback=()=>{
     if(key!==locating)return
-    $('notice').hidden=true
-    load({lat:coords.latitude,lon:coords.longitude})
-  },()=>{
-    if(key!==locating)return
-    $('notice').hidden=true
+    seeking=false;refreshHUD()
     show('location')
-    note('Location unavailable. Choose a station to load live weather.')
-  },{timeout:8000,maximumAge:120000})
+    note('Location unavailable. Choose a station or allow location access in your browser.')
+  }
+  if(!navigator.geolocation)return fallback()
+  try{
+    navigator.geolocation.getCurrentPosition(({coords})=>{
+      if(key!==locating)return
+      seeking=false
+      load({lat:coords.latitude,lon:coords.longitude})
+    },fallback,{timeout:10000,maximumAge:30000})
+  }catch{fallback()}
 }
 function selectPoint(point){
-  locating++;close()
+  locating++;seeking=false;close()
   if(point)load(point)
   else demo()
 }
 function refresh(){
-  if(!state.data.demo&&!request)load(query,true)
+  if(!state.data.demo&&!request&&!seeking)load(query,true)
 }
 setInterval(()=>{if(!document.hidden||immersive)refresh()},90000)
 setInterval(()=>{
@@ -344,11 +387,24 @@ document.addEventListener('visibilitychange',()=>{
 addEventListener('pagehide',stopCamera)
 video.addEventListener('resize',resize)
 addEventListener('resize',resize)
+function screenChanged(){
+  if(lastSensor&&tracking)orientation(lastSensor)
+  resize()
+}
+screen.orientation?.addEventListener?.('change',screenChanged)
+addEventListener('orientationchange',screenChanged)
 function toggle(layer){
+  if(layer==='sim'&&worldError)return notice('Cloud simulation requires A-Frame and WebGL 2.')
   layers[layer]=!layers[layer]
+  if(layer==='sim'){
+    manualSim=true
+    refreshHUD()
+    if(!immersive&&layers.sim)notice(simStatus()+(world?.count?' · Illustrative placement':''),3500)
+    return
+  }
   if(layer==='range'){
     freeze=null
-    if(layers.range&&base())notice('Horizontal range to the selected base. Tap the reticle to freeze.')
+    if(layers.range&&base())notice('Horizontal range to the selected base. '+(world?'Green ring at one mile. ':'')+'Tap the reticle to freeze.')
   }
   if(layer==='goes'){
     if(layers.goes)goes.load(state.data.lat,state.data.lon)
@@ -361,8 +417,9 @@ function toggle(layer){
 }
 for(const b of document.querySelectorAll('[data-layer]'))b.onclick=()=>toggle(b.dataset.layer)
 $('camera').onclick=camera
+$('source').onclick=locate
 $('measureRead').onclick=capture
-for(const [id,name] of Object.entries({guide:'guide',frontInfo:'fronts',about:'about',location:'location',source:'location',headset:'headset',settings:'settings',summary:'summary',forecast:'forecast',alertBar:'alerts',dial:'wind',satInfo:'goes',compass:'compass'}))$(id).onclick=()=>show(name)
+for(const [id,name] of Object.entries({guide:'guide',frontInfo:'fronts',about:'about',location:'location',headset:'headset',settings:'settings',summary:'summary',forecast:'forecast',alertBar:'alerts',dial:'wind',satInfo:'goes',compass:'compass'}))$(id).onclick=()=>show(name)
 
 // All weather-provider text is inserted as plain text, including raw METARs.
 function child(parent,tag,text,cls){
@@ -415,7 +472,7 @@ function show(view){
   if(view==='location'){
     openView('Weather source')
     note(d.demo?'The sky demo uses a sample Shreveport observation and an illustrative sky. Switch to a live source below.':'Current point · '+d.lat.toFixed(4)+', '+d.lon.toFixed(4)+'  ·  '+(d.station||'No station'))
-    button('Use my location',locate,true)
+    button('Get live weather here',locate,true)
     note('XRWX sends your coordinates to its weather server for nearby observations, forecasts and alerts. You can also choose an airport without GPS.')
     title('Airport station')
     const form=child(body,'form')
@@ -476,6 +533,9 @@ function show(view){
     })
     note('Bases are AGL at the airport. Only explicit CB and TCU codes identify a cloud type. Vertical visibility is not a base.')
     button('Open cloud field guide',()=>show('guide'))
+    title('Cloud simulation')
+    note(simStatus()+'. Generated clouds use reported coverage and height. Their shapes, locations and drift are illustrative. The camera scan samples only the actual video.')
+    if(!worldError)check('Generate clouds',layers.sim,()=>{toggle('sim');show('cloud')})
     title('Camera scan · Experimental')
     note('Aim at unobstructed daylight sky. This local color and texture check samples the center of the camera image. No frames are saved or uploaded.')
     if(stream){
@@ -532,6 +592,7 @@ function show(view){
   }else if(view==='headset'){
     openView('Mixed reality','XRWX  /  WebXR')
     note('Choose a location, then face a known true north at eye level before entering. Pinch or pull the trigger once to align. Select again for layers, the cloud guide or realignment.')
+    row('Scene',world?'A-Frame 1.7.1':worldError?'Basic WebXR':'Starting A-Frame…')
     row('Pass-through AR',xrSupport.ar?'Available':'Unavailable')
     row('Immersive VR',xrSupport.vr?'Available':'Unavailable')
     if(xrSupport.ar)button('Enter mixed reality',()=>enter('immersive-ar'),true)
@@ -544,7 +605,9 @@ function show(view){
     openView('Display settings')
     check('Metric units',state.metric,v=>{state.metric=v;prefs.set('metric',v)})
     check('Horizon & compass sectors',layers.horizon,()=>toggle('horizon'))
-    check('Animate wind',state.animate,v=>state.animate=v)
+    if(!worldError)check('Simulate cloud layers',layers.sim,()=>toggle('sim'))
+    row('3D scene',world?(world.quality==='low'?'A-Frame · Lightweight':'A-Frame · Standard'):worldError?'2D fallback':'Starting…')
+    check('Animate wind and cloud drift',state.animate,v=>state.animate=v)
     check('Show alert banner',layers.alerts,v=>layers.alerts=v)
     button('Compass & field of view',()=>show('compass'))
     button('Cloud profile & camera scan',()=>show('cloud'))
@@ -554,8 +617,9 @@ function show(view){
     button('Observation & raw METAR',()=>show('summary'))
     button('About XRWX',()=>show('about'))
   }else{
-    openView('XRWX 2.1','Armani Cassel  /  Sky viewer')
-    note('Start camera for nearby weather and motion. Without a camera, the live view uses a reference grid. Only the demo uses a cloud illustration.')
+    openView('XRWX 2.2','Armani Cassel  /  Sky viewer')
+    note('Tap Live here for local observations, alerts and forecast. Tap Start camera for the rear camera and motion sensors. Selecting the station opens manual lookup.')
+    note('Sim generates cloud layers from METAR coverage and height. Their appearance and placement are illustrative. Measure shows the original one-mile reference cylinder when 3D is available.')
     note('Tap the sky for the cloud profile and experimental scan. Tap the heading to align north. Tap the wind dial for surface wind details.')
     note('Measure estimates horizontal distance using a flat base and the elevation angle. Terrain and actual bases vary. Tap the reticle to freeze the estimate.')
     note('Data from AviationWeather.gov, the National Weather Service and NOAA NESDIS. Independent demonstration for exploration only. Do not rely on it for navigation, flight decisions or warnings.')
@@ -571,7 +635,7 @@ async function enter(xrMode){
   close();stopCamera();immersive=true
   let xrPose
   try{
-    await startXR({mode:xrMode,guideImage,onToggle:toggle,
+    await startXR({mode:xrMode,scene:world?.enter(),onPose:world?.onPose,guideImage,onToggle:toggle,
       draw(c,w,h,p){xrPose=p;drawSky(c,w,h,p,state,true)},
       getState(){
         const d=state.data, l=d.clouds[state.selected]
@@ -581,13 +645,13 @@ async function enter(xrMode){
           station:d.station||'GPS',wind:layers.wind?wind(d):'',
           cloud:layers.cloud&&l?[l.cover,l.name,height(base()),distance!=null?rangeLabel(distance,state.metric):''].join('  '):distance!=null?rangeLabel(distance,state.metric):d.weather,
           alert:layers.alerts&&!d.demo&&(expired()||alerts().length||d.errors.alerts)?alertText():'',
-          status:[d.demo?'Sample':stale()?'Stale':d.source||'No METAR',shortTime(d.observed),layers.goes?goes.status+' '+goes.time:''].filter(Boolean).join(' · ')
+          status:[d.demo?'Sample':stale()?'Stale':d.source||'No METAR',shortTime(d.observed),layers.sim&&world?simStatus():'',layers.goes?goes.status+' '+goes.time:''].filter(Boolean).join(' · ')
         }
       },
-      onEnd(){immersive=false;resize()},
+      onEnd(){world?.leave();immersive=false;resize();refreshHUD()},
       onError(e){notice(e.message)}
     })
-  }catch(e){immersive=false;notice(e.message||'Cannot enter XR on this device.')}
+  }catch(e){world?.leave();immersive=false;resize();refreshHUD();notice(e.message||'Cannot enter XR on this device.')}
 }
 // Some phones expose immersive VR with a viewer. Keep their rear camera
 // available alongside WebXR, even when that session type is advertised.
@@ -606,10 +670,16 @@ detectXR().then(info=>{
   if(mode==='headset')show(mode)
 })
 resize();refreshHUD();requestAnimationFrame(frame)
+mountWorld({state,pose,invalidate:()=>{dirty=true},lost:noWorld}).then(result=>{
+  world=result
+  resize();refreshHUD()
+  if(panel.open&&['headset','cloud','settings'].includes(mode))show(mode)
+}).catch(noWorld)
 const params=new URLSearchParams(location.search)
 const station=params.get('station')
 function openRequestedView(){
   if(panel.open)return
+  if(params.get('view')==='sim'&&!layers.sim&&!worldError)toggle('sim')
   if(params.get('view')==='guide')show('guide')
   if(params.get('view')==='fronts'&&!layers.fronts)toggle('fronts')
 }

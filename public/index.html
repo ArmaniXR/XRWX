@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0a2038">
-<title>XRWX 2.1 · Sky Viewer</title>
+<title>XRWX 2.2 · Sky Viewer</title>
 <link rel="icon" href="/icon.svg">
 <link rel="manifest" href="/app.webmanifest">
 <link rel="stylesheet" href="/sky.css">
@@ -36,6 +36,20 @@
 <main>
   <div id="sky"></div>
   <video id="video" autoplay playsinline muted hidden></video>
+  <div id="volume" aria-hidden="true"></div>
+  <template id="flightDeck">
+    <a-scene embedded renderer="antialias: false; alpha: true; sortTransparentObjects: true; maxCanvasWidth: 1600; maxCanvasHeight: 1600; logarithmicDepthBuffer: false"
+      webxr="referenceSpaceType: local; requiredFeatures: local; optionalFeatures: "
+      xr-mode-ui="enabled: false"
+      device-orientation-permission-ui="enabled: false" loading-screen="enabled: false"
+      keyboard-shortcuts="enterVR: false">
+      <a-entity id="weatherSpace" xrwx-atmosphere>
+        <a-entity id="cloudsContainer"></a-entity>
+        <a-entity id="rangeCylinder"></a-entity>
+      </a-entity>
+      <a-entity id="eye" camera="active: true; near: 0.005; far: 150" position="0 0 0"></a-entity>
+    </a-scene>
+  </template>
   <div class="shade"></div>
   <canvas id="scene" tabindex="0" aria-label="Sky view. Drag or use arrow keys to look around."></canvas>
   <header>
@@ -43,7 +57,7 @@
       <button id="about" class="logo" aria-label="About XRWX">
         <svg viewBox="0 0 40 32" class="mark"><path fill="currentColor" d="M0 3h10l7 9L26 3h11L23 17l9 12H21l-6-8-7 8H-3l13-14z"/><path fill="white" d="M24 15h16l-3 4h-10z"/></svg>XRWX
       </button>
-      <button id="location" aria-label="Choose station or use location">
+      <button id="location" aria-label="Choose a weather station">
         <svg><use href="#i-pin"/></svg><span><b id="place">Shreveport, LA</b><small id="station">KSHV</small></span><svg><use href="#i-down"/></svg>
       </button>
     </div>
@@ -55,7 +69,13 @@
     </div>
   </header>
   <button id="compass" aria-label="Compass calibration"><b id="heading">120°</b> <span id="cardinal">ESE</span><canvas id="tape"></canvas><small id="compassNote"></small></button>
-  <button id="source"><i></i><span>Sky demo</span><svg><use href="#i-arrow"/></svg></button>
+  <div id="quick">
+    <button id="source" aria-label="Load live weather at my location" title="Get my location and live weather"><svg><use href="#i-locate"/></svg><span>Live here</span></button>
+    <button data-layer="sim" id="simulation" aria-pressed="false" aria-label="Cloud simulation" title="Generate clouds from reported layers">
+      <svg viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></svg>
+      <span>Sim</span><i></i>
+    </button>
+  </div>
   <button id="alertBar" hidden></button>
   <button id="dial" aria-label="Surface wind details"><canvas id="vane" width="288" height="288"></canvas><strong id="windValue"></strong><small id="gust"></small></button>
   <button id="measureRead" hidden></button>
