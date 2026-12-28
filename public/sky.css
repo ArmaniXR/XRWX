@@ -11,7 +11,7 @@ button:disabled{opacity:.5;cursor:default}
 [hidden],.defs{display:none!important}
 svg{width:21px;height:21px;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;fill:none;flex:none}
 #sky,.shade,#scene,video{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-#sky{background:#396eac url('/sky.jpg') 56% 50%/cover;transform:scale(1.06)}
+#sky{background:#396eac url('/meadow.jpg') var(--pan,center) var(--rise,center)/auto var(--scale,125%) no-repeat}
 video{object-fit:cover;background:#092035}
 .shade{background:linear-gradient(180deg,#021529c9,#071e3b29 22%,#132e4809 42%,#132e4812 63%,#06244349 78%,#041629dd),linear-gradient(90deg,#0620353b,transparent 27%,transparent 76%,#061e373b)}
 #scene{pointer-events:auto;cursor:grab;touch-action:none}
@@ -30,7 +30,7 @@ header button,#footer>*{pointer-events:auto}
 #location svg:last-child,#summary>svg,#forecast svg:last-child{width:15px}
 small{display:block;letter-spacing:1px;font-size:11px;font-weight:600;text-transform:uppercase;color:var(--dim);margin-top:5px}
 .actions{gap:9px}
-.primary,.square,#source,nav,#satInfo,#measureRead,#alertBar,#notice{background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);box-shadow:0 6px 30px #00182b16}
+.primary,.square,#source,nav,#feeds button,#measureRead,#alertBar,#notice{background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);box-shadow:0 6px 30px #00182b16}
 .square,.primary,#close{border-radius:13px;height:45px;min-width:45px}
 .primary{background:var(--mint);color:var(--ink);font-weight:700;padding:0 18px;font-size:14px;gap:8px}
 .primary[aria-pressed=true]{background:#fff}
@@ -47,9 +47,9 @@ small{display:block;letter-spacing:1px;font-size:11px;font-weight:600;text-trans
 #vane{width:clamp(110px,10vw,144px);aspect-ratio:1;filter:drop-shadow(0 3px 12px #01132225)}
 #windValue{margin-top:10px;font-size:17px}
 #gust{font-size:11px;color:#fff}
-#measureRead,#satInfo,#alertBar,#notice{position:absolute;left:50%;translate:-50%;border-radius:12px;padding:10px 15px;font-size:13px;max-width:90vw;width:max-content;text-align:center}
+#measureRead,#feeds,#alertBar,#notice{position:absolute;left:50%;translate:-50%;border-radius:12px;padding:10px 15px;font-size:13px;max-width:90vw;width:max-content;text-align:center}
 #measureRead{top:calc(50% + 44px);color:var(--mint);font:600 14px ui-monospace,Menlo,monospace}
-#satInfo{bottom:calc(var(--bottom) + 102px);font-size:12px}
+#feeds{bottom:calc(var(--bottom) + 102px);font-size:12px}
 #alertBar{top:calc(var(--top) + 114px);background:#841e1bf0;border-color:#ffcfbfcc}
 #alertBar.caution{background:#50370ef5;color:#fff5c7}
 #notice{bottom:calc(var(--bottom) + 106px);background:#071c31fa;pointer-events:none;line-height:1.45}
@@ -137,7 +137,7 @@ code{display:block;line-height:1.7;word-break:break-word;font:13px/1.65 ui-monos
   nav{bottom:0;width:min(100%,490px);gap:2px;padding:5px;border-radius:18px}
   nav button{flex:1;width:auto;height:63px;font-size:11px;border-radius:13px}
   nav svg{width:22px;height:22px}
-  #satInfo,#notice{bottom:calc(var(--bottom) + 150px);font-size:11px}
+  #feeds,#notice{bottom:calc(var(--bottom) + 150px);font-size:11px}
   dialog{margin:auto auto 0;max-height:86dvh;width:min(100%,475px);border-radius:22px 22px 0 0;padding-bottom:calc(22px + env(safe-area-inset-bottom))}
 }
 @media(max-width:490px){
@@ -158,7 +158,7 @@ code{display:block;line-height:1.7;word-break:break-word;font:13px/1.65 ui-monos
   #alertBar{top:calc(var(--top) + 147px);padding:5px 10px}
   #footer{padding-bottom:69px}
   nav button{height:51px;gap:3px}
-  #notice,#satInfo{bottom:calc(var(--bottom) + 126px)}
+  #notice,#feeds{bottom:calc(var(--bottom) + 126px)}
 }
 @media(max-height:500px){
   :root{--edge:12px;--top:calc(8px + env(safe-area-inset-top));--bottom:calc(8px + env(safe-area-inset-bottom))}
@@ -184,7 +184,7 @@ code{display:block;line-height:1.7;word-break:break-word;font:13px/1.65 ui-monos
   nav button{width:clamp(52px,9vw,72px);height:48px;font-size:10px;gap:3px;border-radius:10px}
   nav svg{height:19px}
   #alertBar{top:calc(var(--top) + 62px);font-size:11px;padding:6px 10px}
-  #satInfo,#notice{bottom:calc(var(--bottom) + 60px);font-size:10px;padding:6px 10px}
+  #feeds,#notice{bottom:calc(var(--bottom) + 60px);font-size:10px;padding:6px 10px}
   #measureRead{top:calc(50% + 22px);font-size:11px;padding:6px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -193,7 +193,7 @@ code{display:block;line-height:1.7;word-break:break-word;font:13px/1.65 ui-monos
 #gust{color:#bcffc9}
 #dial{background:radial-gradient(ellipse at 50% 75%,#001d2b75,transparent 75%)}
 #heading,#cardinal{font-weight:700}
-#sky{will-change:translate}
+
 
 #sky.live{background:linear-gradient(180deg,#071c39,#184a7a 39%,#387f9d 88%,#457f92)}
 #sky.night{background:linear-gradient(180deg,#020a17,#0b203a 49%,#21465c)}
@@ -227,4 +227,86 @@ code{display:block;line-height:1.7;word-break:break-word;font:13px/1.65 ui-monos
   #camera{width:42px}
   #location{max-width:145px}
   #measureRead{top:calc(50% + 30px)}
+}
+
+#guide{gap:7px;color:#ccffda;padding:0 13px;font-size:13px}
+#feeds{padding:0;display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:5px;pointer-events:none}
+#feeds button{padding:10px 14px;pointer-events:auto;border-radius:12px;min-height:36px;font:600 12px ui-monospace,Menlo,monospace;letter-spacing:-.15px}
+#frontInfo{color:var(--mint)}
+#frontInfo:before{content:'';width:15px;height:3px;border-radius:2px;background:var(--front-color,currentColor)}
+#surface{display:block;width:100%;aspect-ratio:1;margin:0 auto;max-height:42dvh;max-width:42dvh}
+#frontKeys{display:flex;flex-wrap:wrap;gap:7px 13px;padding-bottom:10px}
+#frontKeys span{font-size:12px;color:#dcefff;display:inline-flex;align-items:center;gap:5px}
+.front-rule{display:block;width:22px;flex:none;height:3px;border-radius:2px;background:var(--line-color)}
+.front-rule.stationary{background:linear-gradient(90deg,var(--cold) 50%,var(--warm) 50%)}
+.front-rule.trough{background:repeating-linear-gradient(90deg,var(--line-color) 0 5px,transparent 5px 8px)}
+.boundary{width:100%;font-size:14px;font-weight:500;min-height:50px;text-align:left}
+.boundary span{flex:1}
+.boundary strong{font:600 13px ui-monospace,monospace;white-space:nowrap}
+.boundary[aria-pressed=true]{color:var(--mint)}
+.boundary:hover{background:#73ff8e0b}
+#analysisTime{font:600 12px/1.5 ui-monospace,monospace;color:var(--mint);margin:0 0 8px}
+#guide:hover{color:var(--mint)}
+@media(max-width:1280px){
+  #guide span{display:none}
+  #guide{padding:0}
+  #location{max-width:16vw}
+  #condition{max-width:13vw}
+}
+@media(min-width:881px) and (max-width:1050px){
+  #camera span{display:none}
+  #camera{padding:0}
+  nav button{width:6.9vw}
+  #location{max-width:15vw}
+  #obs{letter-spacing:0;font-size:9px}
+  #summary>svg{display:none}
+  #temp em{font-size:15px}
+  #forecast{gap:7px}
+}
+@media(max-width:880px) and (min-height:501px){
+  #location{max-width:45vw}
+  #condition{max-width:35vw}
+  #feeds{flex-direction:column}
+  #feeds button{font-size:11px;min-height:32px;padding:6px 10px}
+  #guide{min-width:42px}
+  nav{max-width:510px}
+}
+@media(max-width:420px){
+  #camera span{display:none}
+  #camera{padding:0}
+  nav button{font-size:10px;min-width:0}
+}
+@media(max-width:350px){
+  .actions{gap:4px}
+  #condition{max-width:31vw}
+  #forecast svg{display:none}
+  nav button{font-size:9px}
+  nav svg{width:20px}
+  #feeds button{font-size:10px}
+  .boundary{gap:6px;font-size:13px}
+  .boundary strong{font-size:11px}
+}
+@media(max-height:500px){
+  #feeds button{min-height:26px;font-size:10px;padding:5px 9px}
+  #surface{max-height:none;max-width:72%}
+  #condition{max-width:13vw}
+  #location{max-width:16vw}
+  nav button{width:clamp(47px,8.6vw,72px)}
+}
+@media(max-height:500px) and (max-width:625px){
+  #location,#summary .conditions>span:last-child{display:none}
+  #compass{left:43%}
+}
+
+#dial.raise{top:calc(50% - min(17vh,124px))}
+#dial.lower{top:calc(50% + min(17vh,124px))}
+@media(max-height:500px){
+  #dial.raise{top:calc(50% - 48px)}
+  #dial.lower{top:calc(50% + 65px)}
+  #dial.raise #vane,#dial.lower #vane{width:55px}
+  #dial.raise #windValue,#dial.lower #windValue{display:none}
+}
+@media(max-width:880px) and (min-height:501px){
+  #dial.raise{top:calc(50% - 79px)}
+  #dial.lower{top:calc(50% + 90px)}
 }

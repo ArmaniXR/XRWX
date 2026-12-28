@@ -1,6 +1,7 @@
 import {createServer} from 'node:http'
 import {readFile} from 'node:fs/promises'
 import {pathToFileURL} from 'node:url'
+import {handleFronts} from './fronts.js'
 import {handleWeather} from './weather.js'
 import {handleGoes} from './goes.js'
 
@@ -26,8 +27,9 @@ export function server() {
       const path = url.pathname
       if (path === '/api/health') {
         res.writeHead(200, {'Content-Type':'application/json'})
-        return res.end('{"ok":true,"version":"2.0.0"}')
+        return res.end('{"ok":true,"version":"2.1.0"}')
       }
+      if (path === '/api/fronts') return await handleFronts(req,res,url)
       if (path.startsWith('/api/goes')) return await handleGoes(req,res,url)
       if (path.startsWith('/api/')) return await handleWeather(req,res,url)
 
@@ -46,5 +48,5 @@ export function server() {
 }
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const port = Number(process.env.PORT || 3000)
-  server().listen(port,process.env.HOST || '0.0.0.0',()=>console.log('XRWX 2.0 on port '+port))
+  server().listen(port,process.env.HOST || '0.0.0.0',()=>console.log('XRWX 2.1 on port '+port))
 }
