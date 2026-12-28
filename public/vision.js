@@ -65,7 +65,9 @@ function inspect(rgba, aimed) {
     } else if (Math.min(r, g, b) > 246) {
       clipped++
       if (center) centerClip++
-    } else if (rgba[4 * i + 3] < 200 || r - b > Math.max(24, b * .22) || g > b + 12 ||
+    // Warm sunlight can raise both red and green over blue on a cloud.
+    // Reject a green peak relative to BOTH neighbors, plus strong red casts.
+    } else if (rgba[4 * i + 3] < 200 || r - b > Math.max(24, b * .22) || g > Math.max(r, b) + 12 ||
         Math.abs(g - (b + r) / 2) > 40 || b - g > 105) {
       other++
       if (center) centerOther++
@@ -84,7 +86,7 @@ function inspect(rgba, aimed) {
   // a much bluer background. Clamp this adjustment for gray overcast frames.
   let reference = 254, tail = 0
   while (reference > 0 && (tail += histogram[reference]) < COUNT * .1) reference--
-  const limit = aimed ? Math.min(80, Math.max(40, reference * .45)) : 40
+  const limit = aimed ? Math.min(80, Math.max(40, reference * .52)) : 40
   const mask = new Uint8Array(COUNT)
   let cloud = 0, centerCloud = 0, centerBlue = 0
   for (let i = 0; i < COUNT; i++) {
