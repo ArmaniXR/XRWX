@@ -19,7 +19,7 @@ export function server() {
   return createServer(async (req,res) => {
     res.setHeader('X-Content-Type-Options','nosniff')
     res.setHeader('Referrer-Policy','no-referrer')
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' https://aframe.io/releases/1.7.1/aframe.min.js https://cdn.jsdelivr.net/npm/aframe@1.7.1/dist/aframe-master.min.js; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' https://aframe.io/releases/1.8.0/aframe.min.js https://cdn.jsdelivr.net/npm/aframe@1.8.0/dist/aframe-master.min.js; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
     res.setHeader('Cache-Control', 'no-store')
     if (!['GET','HEAD'].includes(req.method)) return fail(res,405,'GET or HEAD only')
     try {

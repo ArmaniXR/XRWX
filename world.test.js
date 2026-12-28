@@ -37,6 +37,10 @@ test('the camera has a single pose controller and both pinned script URLs are al
   const api=server()
   api.emit('request',{method:'GET',url:'/api/health'},{setHeader(k,v){headers[k]=v},writeHead(){},end(){}})
   const policy=headers['Content-Security-Policy']
-  for(const u of AFRAME_URLS)assert.ok(policy.includes(u))
+  for(const u of AFRAME_URLS){
+    assert.ok(policy.includes(u))
+    // A-Frame 1.7.1 used Function() during boot, incompatible with this CSP.
+    assert.ok(u.includes('1.8.0'))
+  }
   assert.ok(!policy.includes('unsafe-eval'))
 })
