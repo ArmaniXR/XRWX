@@ -364,3 +364,31 @@ code{display:block;line-height:1.7;word-break:break-word;font:13px/1.65 ui-monos
   #quick #simulation svg{display:none}
 }
 @media(prefers-reduced-motion:reduce){#quick #source.busy svg{animation:none}}
+
+#locationPrompt{
+  position:absolute;left:50%;translate:-50%;bottom:calc(var(--bottom) + 100px);
+  display:flex;align-items:center;gap:12px;padding:9px 10px 9px 14px;
+  background:#041e28f5;border:1px solid #78ff9980;border-radius:17px;
+  box-shadow:0 6px 24px #00121e44;width:max-content;max-width:calc(100vw - 24px)
+}
+#locationPrompt svg{width:38px;height:38px;color:var(--mint)}
+#locationPrompt circle:first-child{stroke:#73ff8e35}
+#locationArc{transition:stroke-dashoffset .25s ease-out}
+#locationPrompt b{display:block;font-size:15px}
+#locationPrompt [role=timer]{display:block;color:#d5e7ed;margin-top:3px;font-size:13px}
+#locationSeconds{font:700 13px ui-monospace,monospace;color:var(--mint)}
+#cancelLocation{font-size:14px;color:var(--mint);background:#73ff8e13;border:1px solid #73ff8e55;border-radius:10px;min-width:60px;min-height:42px}
+@media(max-width:880px) and (min-height:501px){
+  #locationPrompt{bottom:calc(var(--bottom) + 156px)}
+}
+@media(max-width:365px),(max-height:710px) and (max-width:880px){
+  #locationPrompt{bottom:calc(var(--bottom) + 135px);gap:8px;padding:6px 7px 6px 10px}
+  #locationPrompt svg{width:32px;height:32px}
+  #locationPrompt [role=timer]{font-size:12px}
+}
+@media(max-height:500px){
+  #locationPrompt{bottom:calc(var(--bottom) + 62px);gap:9px;padding:4px 6px 4px 10px;border-radius:13px}
+  #locationPrompt svg{width:29px;height:29px}
+  #locationPrompt b{display:none}
+  #cancelLocation{min-height:34px}
+}
