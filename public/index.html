@@ -4,16 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0a2038">
-<title>XRWX 2.0 · Sky Viewer</title>
+<title>XRWX 2.1 · Sky Viewer</title>
 <link rel="icon" href="/icon.svg">
 <link rel="manifest" href="/app.webmanifest">
 <link rel="stylesheet" href="/sky.css">
 <link rel="stylesheet" href="/charts.css">
-<link rel="preload" href="/sky.jpg" as="image">
+<link rel="stylesheet" href="/guide.css">
+<link rel="preload" href="/meadow.jpg" as="image">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="defs" aria-hidden="true">
 <defs>
+  <symbol id="i-fronts" viewBox="0 0 24 24"><path d="M2 19Q13 18 22 7M5 18.5l2.5-6 4 4M13 15l.2-6.4 5.2 2.4" /></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M2 4q5-1 10 2 5-3 10-2v15q-5-1-10 2-5-3-10-2zM12 6v15M5 8.2l4 .8M5 12l4 .8M15 9l4-.8M15 12.8l4-.8"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><path d="m9.4 4 .5-2h4.2l.5 2 2 .9 1.9-1.1 2.8 3-1.1 1.8.8 2 2 .5v3.4l-2 .5-1 1.9 1 1.8-2.9 2.5-1.6-1.1-2 .8-.6 1.9H10l-.6-1.9-2-.8-1.6 1.1-2.9-2.5 1-1.8L3 15l-2-.5V11l2-.5.8-2-1.1-1.8 2.8-3 1.9 1.1z"/><circle cx="12" cy="12.5" r="3.6"/></symbol>
   <symbol id="i-pin" viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.7"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
@@ -45,7 +48,8 @@
       </button>
     </div>
     <div class="actions">
-      <button id="camera" class="primary"><svg><use href="#i-camera"/></svg><span>Start camera</span></button>
+      <button id="camera" class="primary" aria-label="Start camera"><svg><use href="#i-camera"/></svg><span>Start camera</span></button>
+      <button id="guide" class="square" aria-label="Cloud field guide" title="Cloud field guide"><svg><use href="#i-book"/></svg><span>Guide</span></button>
       <button id="headset" class="square" aria-label="Mixed reality and VR"><svg><use href="#i-xr"/></svg></button>
       <button id="settings" class="square" aria-label="Display settings"><svg><use href="#i-gear"/></svg></button>
     </div>
@@ -55,7 +59,10 @@
   <button id="alertBar" hidden></button>
   <button id="dial" aria-label="Surface wind details"><canvas id="vane" width="288" height="288"></canvas><strong id="windValue"></strong><small id="gust"></small></button>
   <button id="measureRead" hidden></button>
-  <button id="satInfo" hidden></button>
+  <div id="feeds">
+    <button id="frontInfo" hidden></button>
+    <button id="satInfo" hidden></button>
+  </div>
   <div id="footer">
     <button id="summary" aria-label="Observation and raw METAR">
       <span class="conditions"><span id="temp"></span><span><b id="condition"></b><small id="obs"></small></span></span>
@@ -64,6 +71,7 @@
     <nav aria-label="Sky layers">
       <button data-layer="wind" aria-pressed="true"><svg><use href="#i-wind"/></svg>Wind</button>
       <button data-layer="cloud" aria-pressed="true"><svg><use href="#i-cloud"/></svg>Clouds</button>
+      <button data-layer="fronts" aria-pressed="false"><svg><use href="#i-fronts"/></svg>Fronts</button>
       <button data-layer="alerts" aria-pressed="false"><svg><use href="#i-alert"/></svg>Alerts</button>
       <button data-layer="goes" aria-pressed="false"><svg><use href="#i-goes"/></svg>GOES</button>
       <button data-layer="range" aria-pressed="false"><svg><use href="#i-range"/></svg>Measure</button>

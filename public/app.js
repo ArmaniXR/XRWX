@@ -1,3 +1,5 @@
+import {appendGuide,xrGuide,guideImage} from './guide.js'
+import {createBoundaries} from './boundaries.js'
 import {getWeather,demoWeather} from './weather.js'
 import {createGoes} from './goes.js'
 import {detectXR,startXR} from './xr.js'
@@ -13,12 +15,17 @@ const prefs={
 }
 const state={
   data:demoWeather, selected:0, metric:prefs.get('metric')==='true',
-  layers:{wind:true,cloud:true,alerts:false,goes:false,range:false},
+  layers:{wind:true,cloud:true,alerts:false,goes:false,range:false,fronts:false,horizon:prefs.get('horizon')!=='false'},
   animate:!matchMedia('(prefers-reduced-motion:reduce)').matches,
   goes:createGoes(satelliteChanged),plane:0
 }
 const {layers,goes}=state
-const pose={heading:120,pitch:32,roll:0,hfov:70}
+const pose={heading:120,pitch:14,roll:0,hfov:70}
+const boundaries=createBoundaries(state,pose,()=>{
+  refreshHUD()
+  if(panel.open&&mode==='fronts')show(mode)
+})
+let lastScan=null
 let skyCanvas,tape,mode='',timeout,stream,request,query,freeze=null
 let failed=false,immersive=false,xrSupport={},cameraPending=false
 let rawPose=null,offset=0,calibrated=false,absoluteAt=0,tracking=false
@@ -55,9 +62,10 @@ function resize(){
   const {w,h}=skyCanvas
   // Field of view along the longer axis, adjusted for object-fit:cover crop.
   const aspect=video.videoWidth/video.videoHeight || w/h
-  const long=stream?fov:72
-  const frac=stream?Math.min(1,w/h/aspect)*Math.min(1,aspect):Math.min(1,w/h)
-  pose.hfov=360/Math.PI*Math.atan(Math.tan(long*Math.PI/360)*frac)
+  const long=fov
+  const frac=Math.min(1,w/h/aspect)*Math.min(1,aspect)
+  const manualFocal=Math.max(w*.316,h*.66)
+  pose.hfov=360/Math.PI*Math.atan(stream?Math.tan(long*Math.PI/360)*frac:w/(2*manualFocal))
   dirty=true
 }
 // Approximate solar elevation only selects a neutral day/night background.
@@ -85,10 +93,15 @@ function refreshHUD(){
   $('dial').hidden=!layers.wind
   $('measureRead').hidden=!layers.range
   $('satInfo').hidden=!layers.goes
+  boundaries.sync()
+  $('frontInfo').hidden=!layers.fronts
+  $('frontInfo').textContent=boundaries.summary()
+  $('frontInfo').style.setProperty('--front-color',state.front?.color||'#73ff8e')
   $('source').classList.toggle('live',!d.demo&&!stale()&&!!d.source)
   $('source').querySelector('span').textContent=request?'Updating…':d.demo?(stream?'Sample data':'Sky demo'):failed?'Update failed':stale()?'Stale data':!d.source?'No METAR':stream?'Live data':'Live · Sky grid'
   $('camera').setAttribute('aria-pressed',!!stream)
   $('camera').querySelector('span').textContent=stream?'Stop camera':'Start camera'
+  $('camera').setAttribute('aria-label',stream?'Stop camera':'Start camera')
   $('camera').disabled=cameraPending
   $('alertBar').hidden=!layers.alerts
   $('alertBar').classList.toggle('caution',!alerts().length||expired())
@@ -123,23 +136,42 @@ function updateMeasurement(){
   const distance=groundRange(m.ft,m.pitch)
   $('measureRead').textContent=!(m.ft>0)?'No cloud base · Details':distance==null?'Aim above 2°':rangeLabel(distance,state.metric)+(freeze?' · Release':' · Freeze')
 }
+// The illustrated meadow has its skyline 72.5% down the image. Align it
+// with the projection while dragging. Never display the illustration over GPS.
+function aimIllustration(w,h){
+  const sky=$('sky').style,f=w/2/Math.tan(pose.hfov*Math.PI/360)
+  const y=clamp(h/2+f*Math.tan(pose.pitch*Math.PI/180),-.1*h,1.6*h)
+  const height=Math.max(w*1.07*941/1672,y/.725,(h-y)/.275)
+  sky.setProperty('--scale',Math.ceil(height)+'px')
+  sky.setProperty('--rise',Math.round(y-.725*height)+'px')
+  sky.setProperty('--pan',55+Math.sin(delta(pose.heading-120)*Math.PI/180)*25+'%')
+  $('sky').style.transform=pose.roll?'rotate('+pose.roll+'deg)':''
+}
 function frame(time){
   requestAnimationFrame(frame)
-  if(immersive||document.hidden||time-lastFrame<30||(!dirty&&!(layers.wind&&state.animate)))return
+  if(immersive||document.hidden||time-lastFrame<30||(!dirty&&!(layers.wind&&state.animate&&state.data.windKt&&state.data.windDir!=null)))return
   lastFrame=time
   const {c,w,h}=skyCanvas
   c.clearRect(0,0,w,h)
   drawSky(c,w,h,pose,state,false,!stream&&!state.data.demo)
   if(!dirty)return
   dirty=false
-  if(!stream&&state.data.demo)$('sky').style.translate=(-2*Math.sin(delta(pose.heading-120)*Math.PI/180))+'% '+clamp((pose.pitch-32)/15,-2,2)+'%'
+  if(!stream&&state.data.demo)aimIllustration(w,h)
+  else $('sky').style.transform=''
   const zenith=Math.abs(pose.pitch)>87
   $('heading').textContent=zenith?'—':degrees(pose.heading)
   $('cardinal').textContent=zenith?'':bearing(pose.heading)
   $('compassNote').textContent=tracking&&rawPose?.reference==='Relative'&&!calibrated?'Tap to align north':stream&&!rawPose?'Manual · Drag':''
   drawTape(tape,pose.heading)
-  if(layers.wind)drawVane($('vane'),pose.heading,state.data)
+  if(layers.wind){
+    drawVane($('vane'),pose.heading,state.data)
+    const clearance=w/2/Math.tan(pose.hfov*Math.PI/360)*Math.tan(pose.pitch*Math.PI/180)
+    const near=layers.horizon&&Math.abs(clearance)<(h<510?50:w<880?70:108)&&Math.abs(pose.roll)<15
+    $('dial').classList.toggle('raise',near&&clearance>=-18)
+    $('dial').classList.toggle('lower',near&&clearance< -18)
+  }
   if(mode==='goes')drawMap()
+  if(mode==='fronts')boundaries.draw()
   updateMeasurement()
 }
 let drag
@@ -209,6 +241,7 @@ async function startMotion(){
   }catch{notice('Orientation unavailable. Drag the sky to set your view.')}
 }
 function stopCamera(){
+  lastScan=null
   const old=stream;stream=null
   old?.getTracks().forEach(t=>t.stop())
   video.srcObject=null;video.hidden=true
@@ -235,6 +268,7 @@ async function camera(){
 function useData(d){
   const same=state.data.lat===d.lat&&state.data.lon===d.lon
   const old=state.data.clouds[state.selected]
+  if(!same||d.demo!==state.data.demo)lastScan=null
   state.data=d
   state.selected=same?Math.max(0,d.clouds.findIndex(l=>l.cover===old?.cover&&l.baseFt===old?.baseFt)):0
   if(!same){freeze=null;state.plane=0}
@@ -242,7 +276,7 @@ function useData(d){
   lastAlertIds=new Set(d.alerts.map(a=>a.id))
   if(layers.goes&&(!same||!goes.loaded))goes.load(d.lat,d.lon)
   refreshHUD()
-  if(panel.open&&['forecast','alerts','summary','cloud','wind'].includes(mode))show(mode)
+  if(panel.open&&['forecast','alerts','summary','cloud','wind','fronts'].includes(mode))show(mode)
 }
 let lastAlertIds=new Set()
 function demo(){
@@ -297,11 +331,15 @@ function refresh(){
 setInterval(()=>{if(!document.hidden||immersive)refresh()},90000)
 setInterval(()=>{
   refreshHUD()
+  if(layers.fronts&&(!document.hidden||immersive)){
+    boundaries.refresh()
+    if(mode==='fronts'&&!state.front&&$('analysisTime'))show(mode)
+  }
   if(panel.open&&mode==='alerts'&&!state.data.demo&&(expired()||alerts().length!==state.data.alerts.length))show(mode)
 },30000)
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden&&stream)stopCamera()
-  if(!document.hidden){resize();if(expired())refresh()}
+  if(!document.hidden){resize();if(expired())refresh();if(layers.fronts){refreshHUD();boundaries.refresh()}}
 })
 addEventListener('pagehide',stopCamera)
 video.addEventListener('resize',resize)
@@ -316,13 +354,15 @@ function toggle(layer){
     if(layers.goes)goes.load(state.data.lat,state.data.lon)
     else goes.clear()
   }
-  if(layer==='alerts'&&layers.alerts)show('alerts')
+  if(layer==='horizon')prefs.set('horizon',layers.horizon)
+  if(layer==='fronts'&&layers.fronts)boundaries.refresh()
+  if(!immersive&&['alerts','fronts'].includes(layer)&&layers[layer])show(layer)
   refreshHUD()
 }
 for(const b of document.querySelectorAll('[data-layer]'))b.onclick=()=>toggle(b.dataset.layer)
 $('camera').onclick=camera
 $('measureRead').onclick=capture
-for(const [id,name] of Object.entries({about:'about',location:'location',source:'location',headset:'headset',settings:'settings',summary:'summary',forecast:'forecast',alertBar:'alerts',dial:'wind',satInfo:'goes',compass:'compass'}))$(id).onclick=()=>show(name)
+for(const [id,name] of Object.entries({guide:'guide',frontInfo:'fronts',about:'about',location:'location',source:'location',headset:'headset',settings:'settings',summary:'summary',forecast:'forecast',alertBar:'alerts',dial:'wind',satInfo:'goes',compass:'compass'}))$(id).onclick=()=>show(name)
 
 // All weather-provider text is inserted as plain text, including raw METARs.
 function child(parent,tag,text,cls){
@@ -405,7 +445,22 @@ function show(view){
     row('Speed',speed(d.windKt));row('Gust',speed(d.gustKt))
     note('The arrow points downwind. Barbs mark the source in knots. Particles project one station wind across the view at a visual speed. Winds aloft can differ.')
     if(!d.windKt||d.windDir==null)note('Flow is hidden without a steady wind direction and speed.')
+    if(d.windKt&&d.windDir!=null){
+      const angle=(d.windDir-pose.heading)*Math.PI/180
+      const head=d.windKt*Math.cos(angle),side=d.windKt*Math.sin(angle)
+      title('At viewing bearing '+degrees(pose.heading))
+      row(head>=0?'Headwind':'Tailwind',speed(Math.abs(head)))
+      row(Math.abs(side)<.05?'Crosswind':side>0?'From the right':'From the left',speed(Math.abs(side)))
+    }
     check('Animate particles',state.animate,v=>state.animate=v)
+  }else if(view==='fronts'){
+    openView('Surface analysis','NOAA WPC  /  '+(d.station||'GPS'))
+    boundaries.panel({body,child,button,note,title,manual:!stream&&!(tracking&&rawPose),close,
+      focus(heading){Object.assign(pose,{heading,pitch:14,roll:0});dirty=true}})
+  }else if(view==='guide'){
+    openView('Cloud field guide',sub)
+    appendGuide(body,{data:d,metric:state.metric,scan:lastScan,initial:d.clouds[state.selected]?.type})
+    button('Cloud profile',()=>show('cloud'))
   }else if(view==='cloud'){
     openView('Cloud profile',sub)
     note('Choose a layer for range and GOES. Labels mark its reference angle at one mile, not a detected cloud location.')
@@ -420,15 +475,17 @@ function show(view){
       b.onclick=()=>{state.selected=i;freeze=null;state.plane=0;layers.cloud=true;refreshHUD();close()}
     })
     note('Bases are AGL at the airport. Only explicit CB and TCU codes identify a cloud type. Vertical visibility is not a base.')
+    button('Open cloud field guide',()=>show('guide'))
     title('Camera scan · Experimental')
     note('Aim at unobstructed daylight sky. This local color and texture check samples the center of the camera image. No frames are saved or uploaded.')
     if(stream){
       const result=child(body,'p')
       button('Scan sky',()=>{
-        const v=analyzeSky(video)
+        const v=lastScan=analyzeSky(video)
         result.textContent=v.label+(v.fraction==null?'':' · '+Math.round(v.fraction*100)+'% of crop appears cloudy')+'. '+v.detail
       },true)
-    }else button('Start camera',()=>{close();camera()},true)
+    }else if(xrSupport.ar||xrSupport.vr)note('Use the illustrated guide in your headset. Camera scans require a phone camera.')
+    else button('Start camera',()=>{close();camera()},true)
     check('Show layer labels',layers.cloud,v=>layers.cloud=v)
   }else if(view==='forecast'){
     openView('Hourly forecast',d.demo?sub:'NWS '+(d.office||'')+'  /  '+(d.location||d.station||'GPS'))
@@ -461,6 +518,7 @@ function show(view){
     button('View sky',close,true)
   }else if(view==='compass'){
     openView('Compass & tilt')
+    check('Horizon & compass sectors',layers.horizon,()=>toggle('horizon'))
     row('Reference',calibrated?'North aligned':rawPose?.reference||'Manual')
     note('Face true north with the camera level and tap Align. Recheck alignment after rotating the screen. Device compass readings may use magnetic north.')
     button('Align to true north',()=>{
@@ -468,31 +526,35 @@ function show(view){
       offset=rawPose?-rawPose.heading:0;pose.heading=0;calibrated=!!rawPose;dirty=true;close()
     },true)
     button(tracking?'Use manual controls':'Enable motion sensors',()=>{tracking?stopMotion():startMotion();close()})
-    button('Reset view',()=>{stopMotion();Object.assign(pose,{heading:120,pitch:32,roll:0});close()})
+    button('Reset view',()=>{stopMotion();Object.assign(pose,{heading:120,pitch:14,roll:0});close()})
     slider('Lens field of view',fov,40,110,'°',v=>{fov=v;prefs.set('fov',v);resize()})
     note('Set the camera’s long-axis angle. In manual mode, drag or use the arrow keys to change the bearing and elevation.')
   }else if(view==='headset'){
     openView('Mixed reality','XRWX  /  WebXR')
-    note('Choose the weather source and layers before entering. Face true north at eye level, then use the trigger or pinch to align. Repeat to recalibrate.')
+    note('Choose a location, then face a known true north at eye level before entering. Pinch or pull the trigger once to align. Select again for layers, the cloud guide or realignment.')
     row('Pass-through AR',xrSupport.ar?'Available':'Unavailable')
     row('Immersive VR',xrSupport.vr?'Available':'Unavailable')
     if(xrSupport.ar)button('Enter mixed reality',()=>enter('immersive-ar'),true)
     if(xrSupport.vr)button('Enter VR',()=>enter('immersive-vr'),true)
     if(!xrSupport.ar&&!xrSupport.vr)note('This browser does not report an immersive session. Open this site in your headset browser or use the phone camera.')
-    if(!stream)button('Use phone camera',()=>{close();camera()})
+    note('Meta Quest can use passthrough when available. On Apple Vision Pro, use the Safari window or enter VR for a synthetic sky. WebXR heading is relative until you align it.')
+    if(!stream&&!xrSupport.ar&&!xrSupport.vr)button('Use phone camera',()=>{close();camera()})
     button('Weather source',()=>show('location'))
   }else if(view==='settings'){
     openView('Display settings')
     check('Metric units',state.metric,v=>{state.metric=v;prefs.set('metric',v)})
+    check('Horizon & compass sectors',layers.horizon,()=>toggle('horizon'))
     check('Animate wind',state.animate,v=>state.animate=v)
     check('Show alert banner',layers.alerts,v=>layers.alerts=v)
     button('Compass & field of view',()=>show('compass'))
     button('Cloud profile & camera scan',()=>show('cloud'))
+    button('Cloud field guide',()=>show('guide'))
+    button('Surface analysis',()=>layers.fronts?show('fronts'):toggle('fronts'))
     button('GOES map & opacity',()=>show('goes'))
     button('Observation & raw METAR',()=>show('summary'))
     button('About XRWX',()=>show('about'))
   }else{
-    openView('XRWX 2.0','Armani Cassel  /  Sky viewer')
+    openView('XRWX 2.1','Armani Cassel  /  Sky viewer')
     note('Start camera for nearby weather and motion. Without a camera, the live view uses a reference grid. Only the demo uses a cloud illustration.')
     note('Tap the sky for the cloud profile and experimental scan. Tap the heading to align north. Tap the wind dial for surface wind details.')
     note('Measure estimates horizontal distance using a flat base and the elevation angle. Terrain and actual bases vary. Tap the reticle to freeze the estimate.')
@@ -509,12 +571,13 @@ async function enter(xrMode){
   close();stopCamera();immersive=true
   let xrPose
   try{
-    await startXR({mode:xrMode,
+    await startXR({mode:xrMode,guideImage,onToggle:toggle,
       draw(c,w,h,p){xrPose=p;drawSky(c,w,h,p,state,true)},
       getState(){
         const d=state.data, l=d.clouds[state.selected]
         const distance=layers.range&&xrPose?groundRange(base(),xrPose.pitch):null
         return {
+          layers,guide:xrGuide,front:boundaries.summary(),
           station:d.station||'GPS',wind:layers.wind?wind(d):'',
           cloud:layers.cloud&&l?[l.cover,l.name,height(base()),distance!=null?rangeLabel(distance,state.metric):''].join('  '):distance!=null?rangeLabel(distance,state.metric):d.weather,
           alert:layers.alerts&&!d.demo&&(expired()||alerts().length||d.errors.alerts)?alertText():'',
@@ -526,7 +589,16 @@ async function enter(xrMode){
     })
   }catch(e){immersive=false;notice(e.message||'Cannot enter XR on this device.')}
 }
-detectXR().then(info=>{xrSupport=info;if(mode==='headset')show(mode)})
+detectXR().then(info=>{
+  xrSupport=info
+  if(info.vr){
+    $('camera').hidden=true
+    $('headset').classList.add('primary')
+    $('headset').classList.remove('square')
+    child($('headset'),'span','Enter XR')
+  }
+  if(mode==='headset')show(mode)
+})
 resize();refreshHUD();requestAnimationFrame(frame)
 const station=new URLSearchParams(location.search).get('station')
 if(station&&/^[a-z][a-z0-9]{3}$/i.test(station))load({station})

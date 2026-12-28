@@ -2,6 +2,7 @@
 // phone's compass, and an origin reset invalidates any previous alignment.
 const DEG = 180 / Math.PI
 const SKY_HALF = 1.4
+const MENU_DEPTH = 2
 const COMPASS = 'N NNE NE ENE E ESE SE SSE S SSW SW WSW W WNW NW NNW'.split(' ')
 const wrap = angle => (angle % 360 + 360) % 360
 
@@ -36,6 +37,111 @@ function canvas2D(size) {
   return ctx
 }
 
+// A common angular scale keeps corresponding points at the same stereo depth.
+// The outermost eye ray determines sky coverage, the innermost the HUD size.
+export function viewExtents(views) {
+  let sky = SKY_HALF, hud = .58
+  for (const view of views) {
+    const p = view.projectionMatrix
+    for (const [axis, offset] of [[0,8],[5,9]]) {
+      if (!p[axis]) continue
+      const extent = Math.abs(p[offset])
+      const focal = Math.abs(p[axis])
+      sky = Math.max(sky, (1 + extent) / focal + .09)
+      hud = Math.min(hud, (1 - extent) / focal - .03)
+    }
+  }
+  return { sky: Math.min(sky, 3), hud: Math.max(.16, hud) }
+}
+
+const layerNames = [
+  ['horizon','Horizon'], ['wind','Wind'],
+  ['cloud','Clouds'], ['fronts','Fronts'],
+  ['goes','GOES'], ['alerts','Alerts'],
+  ['range','Measure'], ['guide','Cloud guide']
+]
+const controls = layerNames.map(([id, name], i) =>
+  ({ id, name, x: 55 + i % 2 * 337, y: 157 + Math.floor(i / 2) * 92, w: 321, h: 77 }))
+const footer = (keys, names) => keys.map((id, i) =>
+  ({ id, name: names[i], x: 55 + i * 224, y: 565, w: 210, h: 76 }))
+const menuButtons = [...controls, ...footer(['calibrate','end','close'], ['Realign','Exit XR','Done'])]
+const guideButtons = footer(['prev','menu','next'], ['Previous','Layers','Next'])
+
+// Intersect the -Z ray with the same physical plane used by the vertex
+// shader. The panel remains where it opened while the viewer looks around.
+export function menuPoint(anchor, half, ray) {
+  if (!ray || !anchor || !(half > 0)) return null
+  function dot(axis, x, y, z) {
+    return anchor[axis]*x + anchor[axis+1]*y + anchor[axis+2]*z
+  }
+  const origin = axis => dot(axis, ray[12]-anchor[12], ray[13]-anchor[13], ray[14]-anchor[14])
+  const direction = axis => -dot(axis, ray[8], ray[9], ray[10])
+  const dz = direction(8)
+  if (dz >= -1e-5) return null
+  const t = (-MENU_DEPTH - origin(8)) / dz
+  if (!(t > 0)) return null
+  const uv = axis => (origin(axis) + direction(axis)*t) / (2 * half * MENU_DEPTH)
+  const x = .5 + uv(0), y = .5 - uv(4)
+  return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? {x, y} : null
+}
+
+export function menuHit(point, guide = false) {
+  if (!point) return null
+  return (guide ? guideButtons : menuButtons).find(({x,y,w,h}) =>
+    point.x*768 >= x && point.x*768 <= x+w && point.y*768 >= y && point.y*768 <= y+h)?.id ?? null
+}
+
+const paper = '#d0ffdb', mint = '#73ff8e', amber = '#ffda88'
+function block(ctx,x,y,w,h,color,r=16) {
+  ctx.fillStyle = color
+  ctx.beginPath()
+  if (ctx.roundRect) ctx.roundRect(x,y,w,h,r)
+  else ctx.rect(x,y,w,h)
+  ctx.fill()
+}
+function write(ctx,text,x,y,size,color,width=670) {
+  ctx.fillStyle = color
+  ctx.font = '600 ' + size + 'px system-ui, sans-serif'
+  ctx.fillText(text || '', x, y, width)
+}
+function controlPanel(ctx, menu, state, picture) {
+  const {layers={}, guide=[], alert, front} = state
+  const entry = guide[menu.page]
+  const key = ['menu', menu.page, !!picture, alert, front, ...layerNames.map(([id])=>layers[id])].join('|')
+  if (ctx.lastHUD === key) return false
+  ctx.lastHUD = key
+  ctx.clearRect(0, 0, 768, 768)
+  ctx.textAlign='center'
+  ctx.textBaseline='middle'
+  block(ctx, 24, 30, 720, 698, 'rgba(3,22,29,.96)', 29)
+  if (entry) {
+    write(ctx, 'CLOUD FIELD GUIDE    ' + (menu.page+1) + ' / ' + guide.length, 384, 73, 21, mint)
+    write(ctx, [entry.code,entry.name].filter(Boolean).join('   ·   '), 384, 118, 32, paper)
+    if (picture) ctx.drawImage(picture, 107, 150, 554, 246)
+    else if (entry.code) write(ctx, entry.code, 384, 272, 90, mint)
+    const lines = []
+    for (const word of (entry.description || '').split(/\s+/)) {
+      if (lines.length === 0 || lines.at(-1).length + word.length >= 49) lines.push(word)
+      else lines[lines.length-1] += ' ' + word
+    }
+    const step = Math.min(29, 134 / lines.length)
+    lines.forEach((text,i) => write(ctx, text, 384, 478 + (i - (lines.length-1)/2)*step, Math.min(23,step*.88), paper, 632))
+  } else {
+    write(ctx, 'XRWX   /   SKY LAYERS', 384, 76, 28, mint)
+    write(ctx, 'Look or point, then pinch or press the trigger.', 384, 118, 21, paper)
+  }
+  for (const {id,name,x,y,w,h} of entry ? guideButtons : menuButtons) {
+    const toggle = id in layers
+    const enabled = toggle && layers[id]
+    const action = id==='close' || id==='menu'
+    block(ctx, x,y,w,h, action ? mint : enabled ? '#15513d' : '#182e3a')
+    write(ctx, name, x+w/2-(toggle?39:0), y+h/2, 25, action?'#07231c':paper, w-(toggle?110:26))
+    if (toggle) write(ctx, enabled?'ON':'OFF', x+w-48, y+h/2, 21, enabled?mint:'#a2b5c0')
+  }
+  write(ctx, alert || front || 'Select outside the panel to return to the sky.', 384, 685, 20, alert?amber:paper, 650)
+  return true
+}
+
 function instrument(ctx, pose, north, state, vr) {
   const aligned = north !== null
   const bearing = Math.round(pose.heading) % 360
@@ -45,50 +151,44 @@ function instrument(ctx, pose, north, state, vr) {
     : '—'
   const pitch = Math.round(pose.pitch)
   const title = compass + '    /    ' + (pitch > 0 ? '+' : '') + pitch + '° EL'
-  const prompt = aligned ? 'Select facing true north to realign'
+  const prompt = aligned ? 'Pinch or trigger for layers and guide'
     : Math.abs(pitch) > 45 ? 'Look level to align' : 'Face true north and select to align'
-  const { station, wind, cloud, alert, status } = state
-  const key = [title, prompt, station, wind, cloud, alert, status, vr].join('|')
+  const { station, wind, cloud, alert, status, front } = state
+  const key = [title, prompt, station, wind, cloud, alert, status, front, vr].join('|')
   if (ctx.lastHUD === key) return false
   ctx.lastHUD = key
-  const paper = '#d0ffdb', mint = '#73ff8e', amber = '#ffda88'
-  const panel = (top, width, height, color = 'rgba(4,18,29,.84)') => {
-    ctx.fillStyle = color
-    ctx.beginPath()
-    if (ctx.roundRect) ctx.roundRect(384 - width / 2, top, width, height, 18)
-    else ctx.rect(384 - width / 2, top, width, height)
-    ctx.fill()
-  }
-  const line = (text, y, size, color = paper, width = 620) => {
-    ctx.fillStyle = color
-    ctx.font = '600 ' + size + 'px system-ui, sans-serif'
-    ctx.fillText(text || '', 384, y, width)
-  }
+  const panel = (top, width, height, color = 'rgba(4,18,29,.84)') =>
+    block(ctx,384-width/2,top,width,height,color)
+  const line = (text, y, size, color = paper, width = 620) =>
+    write(ctx,text,384,y,size,color,width)
   ctx.clearRect(0, 0, 768, 768)
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  panel(60, 512, 90)
-  line(title, 92, 32, mint)
-  line(prompt, 128, 19, aligned ? paper : amber, 485)
+  panel(24, 512, 84)
+  line(title, 52, 31, mint)
+  line(prompt, 87, 19, aligned ? paper : amber, 485)
   if (!aligned) {
     panel(287, 600, 106)
     line('Align the compass', 316, 29, mint)
     line('Look north, then press the trigger, pinch or tap.', 358, 21, paper, 556)
   } else {
-    ctx.strokeStyle = paper
-    ctx.lineWidth = 2
-    ctx.beginPath()
-    ctx.arc(384, 384, 8, 0, Math.PI * 2)
-    ctx.stroke()
+    for (const [color,width] of [['#001409',5],[mint,2.5]]) {
+      ctx.strokeStyle = color
+      ctx.lineWidth = width
+      ctx.beginPath()
+      ctx.arc(384, 384, 8, 0, Math.PI * 2)
+      ctx.stroke()
+    }
   }
   if (alert) {
-    panel(498, 660, 50, '#8b3129')
-    line(alert, 523, 23)
+    panel(120, 660, 49, '#8b3129')
+    line(alert, 145, 23)
   }
-  panel(560, 660, 134)
-  line([station, wind].filter(Boolean).join('    /    '), 588, 27, mint)
-  line(cloud, 629, 25)
-  line([vr ? 'VR' : 'MR', status].filter(Boolean).join('   ·   '), 670, 20, '#b9d8e6')
+  panel(front ? 586 : 622, 660, front ? 151 : 115)
+  if (front) line(front, 609, 22)
+  line([station, wind].filter(Boolean).join('    /    '), 646, 26, mint)
+  line(cloud, 683, 24)
+  line([vr ? 'VR' : 'MR', status].filter(Boolean).join('   ·   '), 717, 19, '#b9d8e6')
   return true
 }
 
@@ -121,6 +221,7 @@ function createRenderer(gl) {
     precision mediump float;
     uniform sampler2D image;
     uniform bool skyBackground;
+    uniform vec4 pointers;
     varying mediump vec2 uv;
     varying mediump vec3 ray;
     void main() {
@@ -131,13 +232,18 @@ function createRenderer(gl) {
         vec3 ground = mix(vec3(.05,.13,.17), vec3(.18,.34,.37), smoothstep(-.5, .0, a));
         c += (1. - c.a) * vec4(mix(ground, sky, smoothstep(-.008,.008,a)), 1.);
       }
+      // Controller pointers stay smooth even when menu text is unchanged.
+      if (pointers.x >= 0.) {
+        float d = min(distance(uv, pointers.xy), distance(uv, pointers.zw));
+        if (d < .014) c = d < .009 ? vec4(1.) : vec4(.02,.12,.1,1.);
+      }
       gl_FragColor = c;
     }`)
   gl.linkProgram(program)
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error('XR shader failed to link')
   gl.useProgram(program)
   const location = name => gl.getUniformLocation(program, name)
-  const plane = location('plane'), background = location('skyBackground')
+  const plane = location('plane'), background = location('skyBackground'), pointers = location('pointers')
   const projection = location('projection'), eye = location('eye'), source = location('source')
   const position = gl.getAttribLocation(program, 'position')
   const quad = gl.createBuffer()
@@ -161,11 +267,12 @@ function createRenderer(gl) {
       gl.bindTexture(gl.TEXTURE_2D, texture)
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, ctx.canvas)
     }
-    function project(matrix, half, distanceW, vr = false) {
+    function project(matrix, half, distanceW, vr = false, dots = []) {
       gl.bindTexture(gl.TEXTURE_2D, texture)
       gl.uniformMatrix4fv(source, false, matrix)
       gl.uniform2f(plane, half, distanceW)
       gl.uniform1i(background, vr ? 1 : 0)
+      gl.uniform4f(pointers, dots[0]?.x ?? -1, dots[0]?.y ?? -1, dots[1]?.x ?? -1, dots[1]?.y ?? -1)
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
     }
     return { ctx, upload, project, texture }
@@ -186,27 +293,85 @@ function createRenderer(gl) {
   return { sky, hud, setView, dispose }
 }
 
-export async function startXR({ mode, draw, getState, onEnd, onError }) {
+export async function startXR({ mode, draw, getState, onToggle, guideImage, onEnd, onError }) {
   if (!navigator.xr || !globalThis.XRWebGLLayer) throw new Error('WebXR is unavailable here')
   // Request directly from the initiating gesture, before any other awaits.
+  // Standard input rays support controller triggers and transient visionOS
+  // pinches without recording a hand skeleton or requesting camera access.
   const session = await navigator.xr.requestSession(mode)
   const canvas = document.createElement('canvas')
   let running = false, ended = false, space, renderer, gl
   let north = null, lastPose, skyMatrix, lastDraw = -Infinity
-  function align() {
-    if (lastPose && Math.abs(lastPose.pitch) <= 45) {
-      north = lastPose.heading
+  let viewerMatrix, menu = null, sizes, skyHalf
+  const starts = new Map(), images = new Map()
+  function picture(entry) {
+    if (!guideImage || !entry?.code || !globalThis.Image) return null
+    if (!images.has(entry.code)) {
+      const image = new Image()
+      images.set(entry.code, image)
+      image.src = guideImage(entry.code, 'day')
+    }
+    const image = images.get(entry.code)
+    return image.complete && image.naturalWidth ? image : null
+  }
+  function point(frame, source) {
+    if (!menu) return null
+    let ray
+    try {
+      if (source?.targetRaySpace) ray = frame?.getPose(source.targetRaySpace, space)?.transform.matrix
+    } catch { /* A transient source may disappear before select is delivered. */ }
+    if (!ray && (!source || source.targetRayMode === 'gaze')) ray = viewerMatrix
+    return menuPoint(menu.anchor, menu.half, ray)
+  }
+  function down(e) {
+    // Safari initially supplies the look target, then moves the ray with
+    // the hand. Remember only the button pressed, never a gaze trajectory.
+    if (!menu || e.inputSource?.targetRayMode !== 'transient-pointer') return
+    starts.set(e.inputSource, { menu, page: menu.page, id: menuHit(point(e.frame,e.inputSource), menu.page >= 0) })
+  }
+  function up(e) { starts.delete(e.inputSource) }
+  function select(e) {
+    if (ended || !lastPose || !viewerMatrix) return
+    if (north === null) {
+      if (Math.abs(lastPose.pitch) <= 45) {
+        north = lastPose.heading
+        lastDraw = -Infinity
+      }
+      return
+    }
+    if (!menu) {
+      menu = { anchor: new Float32Array(viewerMatrix), half: sizes.hud, page: -1 }
+      return
+    }
+    const start = starts.get(e.inputSource)
+    starts.delete(e.inputSource)
+    if (start && (start.menu !== menu || start.page !== menu.page)) return
+    const id = start ? start.id : menuHit(point(e.frame,e.inputSource), menu.page >= 0)
+    const count = getState().guide?.length || 0
+    if (!id || id === 'close') menu = null
+    else if (id === 'calibrate') reset()
+    else if (id === 'end') end()
+    else if (id === 'menu') menu.page = -1
+    else if (id === 'guide') menu.page = count ? 0 : -1
+    else if ((id === 'prev' || id === 'next') && count) menu.page = (menu.page + count + (id==='next' ? 1 : -1)) % count
+    else {
+      onToggle?.(id)
       lastDraw = -Infinity
     }
   }
   function reset() {
-    north = lastPose = skyMatrix = null
+    north = lastPose = skyMatrix = menu = viewerMatrix = null
+    starts.clear()
     lastDraw = -Infinity
   }
   function finish() {
     if (ended) return
     ended = true
-    session.removeEventListener('select', align)
+    session.removeEventListener('selectstart', down)
+    session.removeEventListener('select', select)
+    session.removeEventListener('selectend', up)
+    starts.clear()
+    images.clear()
     space?.removeEventListener('reset', reset)
     canvas.removeEventListener('webglcontextlost', lost)
     renderer?.dispose()
@@ -225,6 +390,7 @@ export async function startXR({ mode, draw, getState, onEnd, onError }) {
     const options = { alpha: true, antialias: false, depth: false, xrCompatible: true }
     gl = canvas.getContext('webgl2', options) || canvas.getContext('webgl', options)
     if (!gl) throw new Error('WebGL unavailable for this headset')
+    await gl.makeXRCompatible?.()
     space = await session.requestReferenceSpace('local')
     if (ended) throw new Error('Session closed before setup completed')
     const layer = new XRWebGLLayer(session, gl, options)
@@ -233,7 +399,10 @@ export async function startXR({ mode, draw, getState, onEnd, onError }) {
     const { sky, hud } = renderer
     const vr = mode === 'immersive-vr' || session.environmentBlendMode === 'opaque'
     if (vr) gl.clearColor(.05, .15, .23, 1)
-    session.addEventListener('select', align)
+    else gl.clearColor(0, 0, 0, 0)
+    session.addEventListener('selectstart', down)
+    session.addEventListener('select', select)
+    session.addEventListener('selectend', up)
     space.addEventListener('reset', reset)
     canvas.addEventListener('webglcontextlost', lost)
 
@@ -245,8 +414,10 @@ export async function startXR({ mode, draw, getState, onEnd, onError }) {
         gl.clear(gl.COLOR_BUFFER_BIT)
         if (viewer) {
           const matrix = viewer.transform.matrix
+          viewerMatrix = matrix
+          sizes = viewExtents(viewer.views)
           lastPose = xrPose(matrix)
-          const pose = { ...lastPose, heading: wrap(lastPose.heading - (north ?? 0)) }
+          const pose = { ...lastPose, heading: wrap(lastPose.heading - (north ?? 0)), hfov: 2 * Math.atan(sizes.sky) * DEG }
           // Share one weather upload across both eyes. Reproject its original
           // orientation at headset refresh even between canvas updates.
           if (!skyMatrix || (north !== null && time - lastDraw >= 33)) {
@@ -258,15 +429,26 @@ export async function startXR({ mode, draw, getState, onEnd, onError }) {
             }
             sky.upload()
             skyMatrix = matrix
+            skyHalf = sizes.sky
             lastDraw = time
           }
-          if (instrument(hud.ctx, pose, north, getState(), vr)) hud.upload()
+          const state = getState()
+          const dots = []
+          if (menu) {
+            let headRay = true
+            for (const source of session.inputSources || []) {
+              if (source.targetRayMode !== 'tracked-pointer') continue
+              headRay = false
+              const dot = point(xrFrame,source)
+              if (dot) dots.push(dot)
+            }
+            if (headRay) dots.push(point(xrFrame))
+            if (controlPanel(hud.ctx,menu,state,picture(state.guide?.[menu.page]))) hud.upload()
+          } else if (instrument(hud.ctx, pose, north, state, vr)) hud.upload()
           for (const view of viewer.views) {
             renderer.setView(layer, view)
-            sky.project(north === null ? matrix : skyMatrix, SKY_HALF, 0, vr)
-            // Fit the panel on narrower hand-held AR displays as well.
-            const p = view.projectionMatrix
-            hud.project(matrix, Math.min(.59, .94 / p[0], .94 / p[5]), .5)
+            sky.project(north === null ? matrix : skyMatrix, skyHalf, 0, vr)
+            hud.project(menu?.anchor || matrix, menu?.half || sizes.hud, 1/MENU_DEPTH, false, dots)
           }
         } else {
           lastPose = null
