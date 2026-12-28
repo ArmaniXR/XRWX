@@ -484,7 +484,7 @@ function show(view){
         const v=lastScan=analyzeSky(video)
         result.textContent=v.label+(v.fraction==null?'':' · '+Math.round(v.fraction*100)+'% of crop appears cloudy')+'. '+v.detail
       },true)
-    }else if(xrSupport.ar||xrSupport.vr)note('Use the illustrated guide in your headset. Camera scans require a phone camera.')
+    }else if(xrSupport.vr&&!isPhone())note('Use the illustrated guide in your headset. Camera scans require a phone camera.')
     else button('Start camera',()=>{close();camera()},true)
     check('Show layer labels',layers.cloud,v=>layers.cloud=v)
   }else if(view==='forecast'){
@@ -589,9 +589,15 @@ async function enter(xrMode){
     })
   }catch(e){immersive=false;notice(e.message||'Cannot enter XR on this device.')}
 }
+// Some phones expose immersive VR with a viewer. Keep their rear camera
+// available alongside WebXR, even when that session type is advertised.
+function isPhone(){
+  const ua=navigator.userAgent||''
+  return /iPhone|Mobile|Android/i.test(ua)&&!/OculusBrowser|Quest|VisionOS/i.test(ua)
+}
 detectXR().then(info=>{
   xrSupport=info
-  if(info.vr){
+  if(info.vr&&!isPhone()){
     $('camera').hidden=true
     $('headset').classList.add('primary')
     $('headset').classList.remove('square')
@@ -600,5 +606,15 @@ detectXR().then(info=>{
   if(mode==='headset')show(mode)
 })
 resize();refreshHUD();requestAnimationFrame(frame)
-const station=new URLSearchParams(location.search).get('station')
-if(station&&/^[a-z][a-z0-9]{3}$/i.test(station))load({station})
+const params=new URLSearchParams(location.search)
+const station=params.get('station')
+function openRequestedView(){
+  if(panel.open)return
+  if(params.get('view')==='guide')show('guide')
+  if(params.get('view')==='fronts'&&!layers.fronts)toggle('fronts')
+}
+if(station&&/^[a-z][a-z0-9]{3}$/i.test(station)){
+  load({station}).then(()=>{
+    if(!state.data.demo&&state.data.station===station.toUpperCase())openRequestedView()
+  })
+}else openRequestedView()

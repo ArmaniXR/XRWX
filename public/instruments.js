@@ -193,9 +193,18 @@ function drawHorizon(c,w,h,pose,plane,showRose,front,xr){
       c.font='bold '+(xr?19:small?11:14)+'px ui-monospace,monospace'
       c.textAlign='center';c.textBaseline='middle'
       const tw=c.measureText(front.label).width+20
-      c.fillStyle='#041b2aee';c.lineWidth=1
-      box(c,mark-tw/2,-46,tw,27,7)
-      c.fillStyle='#f5fffa';c.fillText(front.label,mark,-32)
+      // Offset a near-level label to leave the reticle unobstructed.
+      const room=Math.max(0,w/2-tw/2-10)
+      const crowded=Math.abs(y-32)<48&&Math.abs(mark)<tw/2+36
+      const left=mark<0?-1:1
+      const tx=clamp(crowded?left*(tw/2+40):mark,-room,room)
+      const ty=crowded&&Math.abs(tx)<tw/2+36?-y-54:-32
+      if(Math.abs(mark)<=w/2+4){
+        c.fillStyle='#041b2aee';c.lineWidth=1
+        if(tx!==mark||ty!==-32)line(c,mark,-16,tx,ty)
+        box(c,tx-tw/2,ty-14,tw,27,7)
+        c.fillStyle='#f5fffa';c.fillText(front.label,tx,ty)
+      }
     }
   }
   c.restore()

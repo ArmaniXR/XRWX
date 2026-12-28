@@ -77,11 +77,52 @@ function boundary(type,points) {
   return distance<=limit ? {type,points,distance,nearest,bearing:bearing(...nearest)} : null
 }
 
+// WPC may split a single feature into multiple coded lines. Continue only
+// across an exact, unambiguous endpoint with the same feature type. A gap,
+// fork or change of classification must stay visible as separate features.
+function joinSections(features){
+  const lines=features.filter(f=>Array.isArray(f?.points)&&f.points.length>=2)
+  const joins=new Map(), seen=new Set(), result=[]
+  const key=(line,end)=>{
+    const p=end?line.points.at(-1):line.points[0]
+    return valid(p?.[0],p?.[1])?[line.type,...p].join('/'):null
+  }
+  for(const line of lines){
+    for(const end of [0,1]){
+      const id=key(line,end)
+      if(!id)continue
+      if(!joins.has(id))joins.set(id,[])
+      joins.get(id).push({line,end})
+    }
+  }
+  for(const first of lines){
+    if(seen.has(first))continue
+    seen.add(first)
+    const points=[...first.points]
+    for(const side of [0,1]){
+      let line=first, end=side
+      while(true){
+        const neighbors=joins.get(key(line,end))
+        if(neighbors?.length!==2)break
+        const next=neighbors.find(v=>!seen.has(v.line))
+        if(!next)break
+        line=next.line;seen.add(line)
+        const extension=next.end===side?[...line.points].reverse():line.points
+        if(side)points.push(...extension.slice(1))
+        else points.unshift(...extension.slice(0,-1))
+        end=1-next.end
+      }
+    }
+    result.push({type:first.type,points})
+  }
+  return result
+}
+
 export function regional(analysis,observer) {
   const fronts = [], centers = [], places = []
   if (!valid(observer?.lon,observer?.lat)) return {fronts,centers,places}
   const project = projection(observer)
-  for (const feature of analysis?.fronts || []) {
+  for (const feature of joinSections(analysis?.fronts || [])) {
     if (!Object.hasOwn(colors,feature?.type) || !Array.isArray(feature.points)) continue
     let points = []
     function finish() {
