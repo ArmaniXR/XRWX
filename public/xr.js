@@ -58,10 +58,11 @@ const layerNames = [
   ['horizon','Horizon'], ['wind','Wind'],
   ['cloud','Clouds'], ['fronts','Fronts'],
   ['goes','GOES'], ['alerts','Alerts'],
-  ['range','Measure'], ['guide','Cloud guide']
+  ['range','Measure'], ['guide','Cloud guide'],
+  ['sim','Simulated clouds']
 ]
 const controls = layerNames.map(([id, name], i) =>
-  ({ id, name, x: 55 + i % 2 * 337, y: 157 + Math.floor(i / 2) * 92, w: 321, h: 77 }))
+  ({ id, name, x: 55 + i % 2 * 337, y: 151 + Math.floor(i / 2) * 82, w: id==='sim' ? 658 : 321, h: 74 }))
 const footer = (keys, names) => keys.map((id, i) =>
   ({ id, name: names[i], x: 55 + i * 224, y: 565, w: 210, h: 76 }))
 const menuButtons = [...controls, ...footer(['calibrate','end','close'], ['Realign','Exit XR','Done'])]
@@ -104,7 +105,7 @@ function write(ctx,text,x,y,size,color,width=670) {
   ctx.font = '600 ' + size + 'px system-ui, sans-serif'
   ctx.fillText(text || '', x, y, width)
 }
-function controlPanel(ctx, menu, state, picture) {
+function controlPanel(ctx, menu, state, picture, simulation) {
   const {layers={}, guide=[], alert, front} = state
   const entry = guide[menu.page]
   const key = ['menu', menu.page, !!picture, alert, front, ...layerNames.map(([id])=>layers[id])].join('|')
@@ -131,6 +132,7 @@ function controlPanel(ctx, menu, state, picture) {
     write(ctx, 'Look or point, then pinch or press the trigger.', 384, 118, 21, paper)
   }
   for (const {id,name,x,y,w,h} of entry ? guideButtons : menuButtons) {
+    if (id==='sim' && !simulation) continue
     const toggle = id in layers
     const enabled = toggle && layers[id]
     const action = id==='close' || id==='menu'
@@ -293,14 +295,136 @@ function createRenderer(gl) {
   return { sky, hud, setView, dispose }
 }
 
-export async function startXR({ mode, draw, getState, onToggle, guideImage, onEnd, onError }) {
-  if (!navigator.xr || !globalThis.XRWebGLLayer) throw new Error('WebXR is unavailable here')
+// A-Frame owns the WebGL context, XR frame loop and both eye cameras. Put
+// the instrument textures into that same scene, above the simulated clouds.
+// The directional layer ignores eye translation (w=0). The menu, at 2 m,
+// includes stereo separation and remains anchored to its opening pose.
+function createSceneRenderer(scene, THREE, vr) {
+  const { object3D: world, camera, renderer } = scene
+  const { xr } = renderer
+  const wasEnabled = xr.enabled, autoUpdate = xr.cameraAutoUpdate
+  const before = world.onBeforeRender
+  const background = world.background, alpha = renderer.getClearAlpha()
+  const { near, far, fov, zoom } = camera
+  const position = camera.position.clone(), orientation = camera.quaternion.clone()
+  const scale = camera.scale.clone()
+  const geometry = new THREE.PlaneGeometry(2, 2)
+  const meshes = []
+  function surface(size, order) {
+    const ctx = canvas2D(size)
+    const texture = new THREE.CanvasTexture(ctx.canvas)
+    texture.generateMipmaps = false
+    texture.minFilter = texture.magFilter = THREE.LinearFilter
+    texture.premultiplyAlpha = true
+    texture.flipY = false
+    const uniforms = {
+      source: { value: new THREE.Matrix4() },
+      plane: { value: new THREE.Vector2() },
+      pixels: { value: texture },
+      pointers: { value: new THREE.Vector4(-1,-1,-1,-1) }
+    }
+    const material = new THREE.ShaderMaterial({
+      uniforms, transparent: true, premultipliedAlpha: true,
+      toneMapped: false, depthTest: false, depthWrite: false,
+      vertexShader: `
+        uniform mat4 source;
+        uniform vec2 plane;
+        varying vec2 screenUV;
+        void main() {
+          screenUV = vec2(uv.x, 1. - uv.y);
+          vec4 point = source * vec4(position.xy * plane.x, -1., plane.y);
+          gl_Position = projectionMatrix * viewMatrix * point;
+          gl_Position.z = 0.;
+        }`,
+      fragmentShader: `
+        uniform sampler2D pixels;
+        uniform vec4 pointers;
+        varying vec2 screenUV;
+        void main() {
+          vec4 c = texture2D(pixels, screenUV);
+          if (pointers.x >= 0.) {
+            float d = min(distance(screenUV, pointers.xy), distance(screenUV, pointers.zw));
+            if (d < .014) c = d < .009 ? vec4(1.) : vec4(.02,.12,.1,1.);
+          }
+          gl_FragColor = c;
+        }`
+    })
+    const mesh = new THREE.Mesh(geometry, material)
+    mesh.name = size === 1024 ? 'XRWX weather' : 'XRWX instruments'
+    mesh.frustumCulled = false
+    mesh.renderOrder = order
+    mesh.visible = false
+    meshes.push(mesh)
+    world.add(mesh)
+    return {
+      ctx,
+      upload() { texture.needsUpdate = true },
+      project(matrix, half, distanceW, _vr, dots = []) {
+        uniforms.source.value.fromArray(matrix)
+        uniforms.plane.value.set(half, distanceW)
+        uniforms.pointers.value.set(dots[0]?.x ?? -1, dots[0]?.y ?? -1, dots[1]?.x ?? -1, dots[1]?.y ?? -1)
+        mesh.visible = true
+      }
+    }
+  }
+  function dispose() {
+    world.onBeforeRender = before
+    for (const mesh of meshes) {
+      world.remove(mesh)
+      mesh.material.uniforms.pixels.value.dispose()
+      mesh.material.dispose()
+    }
+    geometry.dispose()
+    world.background = background
+    renderer.setClearAlpha(alpha)
+    xr.enabled = wasEnabled
+    xr.cameraAutoUpdate = autoUpdate
+    camera.position.copy(position)
+    camera.quaternion.copy(orientation)
+    camera.scale.copy(scale)
+    Object.assign(camera, { near, far, fov, zoom })
+    camera.updateMatrixWorld(true)
+    camera.updateProjectionMatrix()
+  }
+  try {
+    const sky = surface(1024, 10000), hud = surface(768, 10001)
+    xr.enabled = true
+    xr.cameraAutoUpdate = true
+    xr.setReferenceSpaceType('local')
+    if (!vr) {
+      world.background = null
+      renderer.setClearAlpha(0)
+    }
+    camera.near = .05
+    camera.far = 150000
+    camera.updateProjectionMatrix()
+    function onFrame(callback) {
+      // One update per viewer frame before Three collects draw calls, never
+      // an extra XR requestAnimationFrame loop competing with A-Frame.
+      world.onBeforeRender = function (...args) {
+        before?.apply(this, args)
+        const frame = xr.getFrame()
+        if (frame) callback(frame.predictedDisplayTime ?? performance.now(), frame)
+      }
+    }
+    function hide() { for (const mesh of meshes) mesh.visible = false }
+    return { sky, hud, onFrame, hide, dispose }
+  } catch (error) {
+    dispose()
+    throw error
+  }
+}
+
+export async function startXR({ mode, scene, onPose, draw, getState, onToggle, guideImage, onEnd, onError }) {
+  const THREE = globalThis.AFRAME?.THREE
+  const useScene = !!(THREE && scene?.renderer?.xr?.setSession && scene.camera && scene.object3D)
+  if (!navigator.xr || (!useScene && !globalThis.XRWebGLLayer)) throw new Error('WebXR is unavailable here')
   // Request directly from the initiating gesture, before any other awaits.
   // Standard input rays support controller triggers and transient visionOS
   // pinches without recording a hand skeleton or requesting camera access.
   const session = await navigator.xr.requestSession(mode)
-  const canvas = document.createElement('canvas')
-  let running = false, ended = false, space, renderer, gl
+  const canvas = useScene ? scene.renderer.domElement : document.createElement('canvas')
+  let running = false, ended = false, space, renderer, gl, layer
   let north = null, lastPose, skyMatrix, lastDraw = -Infinity
   let viewerMatrix, menu = null, sizes, skyHalf
   const starts = new Map(), images = new Map()
@@ -347,6 +471,7 @@ export async function startXR({ mode, draw, getState, onToggle, guideImage, onEn
     starts.delete(e.inputSource)
     if (start && (start.menu !== menu || start.page !== menu.page)) return
     const id = start ? start.id : menuHit(point(e.frame,e.inputSource), menu.page >= 0)
+    if (id==='sim' && !useScene) return
     const count = getState().guide?.length || 0
     if (!id || id === 'close') menu = null
     else if (id === 'calibrate') reset()
@@ -385,21 +510,32 @@ export async function startXR({ mode, draw, getState, onToggle, guideImage, onEn
     if (!ended) end().then(() => onError?.(error))
   }
   function lost() { fail(new Error('XR display disconnected')) }
-  session.addEventListener('end', finish, { once: true })
+  // Give Three's session-end listeners the first chance to restore its
+  // framebuffer size and ordinary animation loop.
+  session.addEventListener('end', useScene ? () => queueMicrotask(finish) : finish, { once: true })
   try {
-    const options = { alpha: true, antialias: false, depth: false, xrCompatible: true }
-    gl = canvas.getContext('webgl2', options) || canvas.getContext('webgl', options)
-    if (!gl) throw new Error('WebGL unavailable for this headset')
-    await gl.makeXRCompatible?.()
-    space = await session.requestReferenceSpace('local')
-    if (ended) throw new Error('Session closed before setup completed')
-    const layer = new XRWebGLLayer(session, gl, options)
-    session.updateRenderState({ baseLayer: layer })
-    renderer = createRenderer(gl)
-    const { sky, hud } = renderer
     const vr = mode === 'immersive-vr' || session.environmentBlendMode === 'opaque'
-    if (vr) gl.clearColor(.05, .15, .23, 1)
-    else gl.clearColor(0, 0, 0, 0)
+    if (useScene) {
+      renderer = createSceneRenderer(scene, THREE, vr)
+      const xr = scene.renderer.xr
+      await xr.setSession(session)
+      space = xr.getReferenceSpace()
+      if (!space) throw new Error('The headset did not provide a local reference space')
+    } else {
+      // Retain a plain WebXR view if the A-Frame runtime could not load.
+      const options = { alpha: true, antialias: false, depth: false, xrCompatible: true }
+      gl = canvas.getContext('webgl2', options) || canvas.getContext('webgl', options)
+      if (!gl) throw new Error('WebGL unavailable for this headset')
+      await gl.makeXRCompatible?.()
+      space = await session.requestReferenceSpace('local')
+      layer = new XRWebGLLayer(session, gl, options)
+      session.updateRenderState({ baseLayer: layer })
+      renderer = createRenderer(gl)
+      if (vr) gl.clearColor(.05, .15, .23, 1)
+      else gl.clearColor(0, 0, 0, 0)
+    }
+    if (ended) throw new Error('Session closed before setup completed')
+    const { sky, hud } = renderer
     session.addEventListener('selectstart', down)
     session.addEventListener('select', select)
     session.addEventListener('selectend', up)
@@ -410,14 +546,17 @@ export async function startXR({ mode, draw, getState, onToggle, guideImage, onEn
       if (ended) return
       try {
         const viewer = xrFrame.getViewerPose(space)
-        gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer)
-        gl.clear(gl.COLOR_BUFFER_BIT)
+        if (!useScene) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer)
+          gl.clear(gl.COLOR_BUFFER_BIT)
+        }
         if (viewer) {
           const matrix = viewer.transform.matrix
           viewerMatrix = matrix
           sizes = viewExtents(viewer.views)
           lastPose = xrPose(matrix)
           const pose = { ...lastPose, heading: wrap(lastPose.heading - (north ?? 0)), hfov: 2 * Math.atan(sizes.sky) * DEG }
+          if (useScene) onPose?.(pose, north, matrix, time, vr)
           // Share one weather upload across both eyes. Reproject its original
           // orientation at headset refresh even between canvas updates.
           if (!skyMatrix || (north !== null && time - lastDraw >= 33)) {
@@ -443,20 +582,26 @@ export async function startXR({ mode, draw, getState, onToggle, guideImage, onEn
               if (dot) dots.push(dot)
             }
             if (headRay) dots.push(point(xrFrame))
-            if (controlPanel(hud.ctx,menu,state,picture(state.guide?.[menu.page]))) hud.upload()
+            if (controlPanel(hud.ctx,menu,state,picture(state.guide?.[menu.page]),useScene)) hud.upload()
           } else if (instrument(hud.ctx, pose, north, state, vr)) hud.upload()
-          for (const view of viewer.views) {
-            renderer.setView(layer, view)
+          function project() {
             sky.project(north === null ? matrix : skyMatrix, skyHalf, 0, vr)
             hud.project(menu?.anchor || matrix, menu?.half || sizes.hud, 1/MENU_DEPTH, false, dots)
           }
+          if (useScene) project()
+          else for (const view of viewer.views) {
+            renderer.setView(layer, view)
+            project()
+          }
         } else {
+          renderer.hide?.()
           lastPose = null
         }
-        session.requestAnimationFrame(frame)
+        if (!useScene) session.requestAnimationFrame(frame)
       } catch (error) { fail(error) }
     }
-    session.requestAnimationFrame(frame)
+    if (useScene) renderer.onFrame(frame)
+    else session.requestAnimationFrame(frame)
     running = true
     return { end }
   } catch (error) {

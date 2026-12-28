@@ -1,6 +1,6 @@
 {
   "name": "xrwx",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "A mobile sky viewer for METAR, NWS and GOES weather layers",
   "type": "module",
   "private": true,
