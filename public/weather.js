@@ -82,8 +82,9 @@ export function observation(report = {}) {
   }
 }
 
-export async function getWeather({ lat, lon, station, signal }) {
+export async function getWeather({ lat, lon, station, signal, fast = false }) {
   const params = new URLSearchParams()
+  if (fast) params.set('fast','1')
   if (station) params.set('station', station.trim().toUpperCase())
   if (lat != null && lon != null) {
     params.set('lat', Number(lat).toFixed(4))

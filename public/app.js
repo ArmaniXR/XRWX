@@ -3,11 +3,12 @@ import {locationCountdown} from './location.js'
 import {appendGuide,xrGuide,guideImage,guideHint,guideEntries} from './guide.js'
 import {createBoundaries} from './boundaries.js'
 import {getWeather,demoWeather} from './weather.js'
+import {weatherFeed,displayWeather,foregroundGPS} from './live.js'
 import {createGoes} from './goes.js'
 import {detectXR,startXR} from './xr.js'
-import {makeProbe,paintCloudMask,coverage,renderReading} from './probe.js'
+import {makeProbe,paintCloudMask,probability,renderReading} from './probe.js'
 import {appendForecast,appendWarnings} from './charts.js'
-import {clamp,wrap,delta,bearing,heightLabel,rangeLabel,groundRange,phonePose,drawSky,drawTape,drawVane,canvasSize} from './instruments.js'
+import {clamp,wrap,delta,bearing,baseLayer,heightLabel,rangeLabel,groundRange,phonePose,drawSky,drawTape,drawVane,canvasSize} from './instruments.js'
 
 const $=id=>document.getElementById(id)
 const panel=$('panel'), body=$('body'), scene=$('scene'), video=$('video')
@@ -16,7 +17,7 @@ const prefs={
   set(key,v){try{localStorage.setItem('xrwx-'+key,v)}catch{}}
 }
 const state={
-  data:demoWeather, selected:0, metric:prefs.get('metric')==='true',
+  data:demoWeather, manualBase:null, selected:0, metric:prefs.get('metric')==='true',
   layers:{sim:true,wind:true,cloud:true,alerts:false,goes:false,range:false,fronts:false,horizon:prefs.get('horizon')!=='false'},
   animate:!matchMedia('(prefers-reduced-motion:reduce)').matches,
   goes:createGoes(satelliteChanged),plane:0
@@ -46,7 +47,7 @@ function simStatus(){
   const n=world.count
   return n?'Simulated · '+n+(n===1?' layer':' layers'):'No reported cloud bases'
 }
-let skyCanvas,tape,mode='',timeout,stream,request,query,freeze=null
+let skyCanvas,tape,mode='',timeout,stream,loadingGPS=false,following=false,query,freeze=null
 let failed=false,immersive=false,xrSupport={},cameraPending=false
 const startup=locationCountdown({
   visible:()=>!document.hidden&&!panel.open&&!cameraPending&&!immersive,
@@ -70,9 +71,10 @@ const temp=n=>n==null?'—':Math.round(state.metric?n:n*1.8+32)+'°'
 const height=n=>heightLabel(n,state.metric)
 const speed=n=>n==null?'—':(state.metric?(n*.514444).toFixed(1)+' m/s':Math.round(n)+' kt')
 const wind=d=>d.windKt===0?'Calm':d.windKt==null?'—':(d.windDir==null?d.windVariable?'VRB':'–':bearing(d.windDir))+' '+speed(d.windKt)
-const base=()=>state.data.clouds[state.selected]?.baseFt
+const deck=()=>baseLayer(state)
+const base=()=>deck()?.baseFt
 const sourceName=d=>d.demo?'Demo · May 17, 2024':d.source==='AWC'?'METAR':d.source||'Observations unavailable'
-const stale=()=>!state.data.demo&&(failed||state.data.stale||Date.now()-Date.parse(state.data.observed)>5400000)
+const stale=()=>!state.data.demo&&(failed||state.data.stale||Date.now()-Date.parse(state.data.observed)>4500000)
 const expired=()=>!state.data.demo&&(failed||Date.now()-Date.parse(state.data.fetchedAt)>180000)
 function alerts(){
   const now=Date.now()
@@ -81,6 +83,7 @@ function alerts(){
 function alertText(){
   if(state.data.demo)return 'Demo · Live alerts off'
   if(expired())return 'Alert check overdue'
+  if(state.data.partial)return 'Checking NWS alerts…'
   if(state.data.errors.alerts)return 'NWS alerts unavailable'
   return alerts()[0]?.event||'No active NWS alerts'
 }
@@ -115,6 +118,7 @@ function daylight(d){
 }
 function refreshHUD(){
   const d=state.data
+  state.scanning=scanning
   world?.sync(!!stream)
   $('sky').classList.toggle('live',!d.demo)
   $('simulation').disabled=worldError
@@ -123,16 +127,18 @@ function refreshHUD(){
   $('simulation').querySelector('span').textContent=worldError?'No 3D':!world&&layers.sim?'3D…':'Sim'
   $('sky').classList.toggle('night',!d.demo&&!daylight(d))
   $('place').textContent=d.location||d.site||'Selected point'
-  const sourceStatus=d.demo?'DEMO':failed?'FAILED':stale()?'STALE':!d.source?'NO METAR':query?.lat!=null?'GPS':'LIVE'
+  const sourceStatus=d.demo?'DEMO':failed?'FAILED':stale()?'STALE':!d.source?'NO METAR':d.estimate?'EST':following?'GPS':'LIVE'
   $('station').textContent=[d.station||'GPS',sourceStatus,d.flightCategory].filter(Boolean).join(' · ')
   $('station').title=[sourceStatus,d.flightCategory].filter(Boolean).join(' · ')
-  $('temp').textContent=temp(d.tempC)
+  $('temp').textContent=(d.estimate?.tempC!=null?'≈':'')+temp(d.tempC)
+  $('temp').classList.toggle('estimated',d.estimate?.tempC!=null)
+  $('station').classList.toggle('estimated',!!d.estimate)
   if(d.tempC!=null)child($('temp'),'em',state.metric?'C':'F')
-  $('condition').textContent=d.errors.metar?'No recent observation':d.weather
-  $('obs').textContent=(d.demo?'Sample':stale()?'Stale':d.source==='AWC'?'METAR':d.source||'Offline')+' · '+shortTime(d.observed)
-  $('office').textContent=d.demo?'12 h sample':d.office?'NWS '+d.office:'NWS hourly'
+  $('condition').textContent=d.errors.metar?'No observation':d.weather==='Clear below 12,000 ft'?(state.metric?'Clear <3.7 km':'Clear <12k ft'):d.weather
+  $('obs').textContent=(d.demo?'Sample':stale()?'Stale':d.estimate?'Est.':d.source==='AWC'?'METAR':d.source||'Offline')+' · '+shortTime(d.observed)
+  $('office').textContent=d.demo?'12 h sample':d.partial&&!failed?'Loading…':d.office?'NWS '+d.office:'NWS hourly'
   $('windValue').textContent=wind(d)
-  $('gust').textContent=d.gustKt?'G '+speed(d.gustKt):'Surface'
+  $('gust').textContent=d.estimate?.windKt!=null?'Est. wind':d.gustKt?'G '+speed(d.gustKt):'Surface'
   $('dial').hidden=!layers.wind
   $('measureRead').hidden=!layers.range
   $('satInfo').hidden=!layers.goes
@@ -140,10 +146,10 @@ function refreshHUD(){
   $('frontInfo').hidden=!layers.fronts
   $('frontInfo').textContent=boundaries.summary()
   $('frontInfo').style.setProperty('--front-color',state.front?.color||'#73ff8e')
-  const finding=seeking||!!request&&request.gps
+  const finding=seeking||loadingGPS
   $('source').classList.toggle('busy',!!finding)
   $('source').disabled=!!finding
-  $('source').querySelector('span').textContent=seeking?'Locating':finding?'Loading':query?.lat!=null&&!failed&&!stale()?'GPS live':'Live here'
+  $('source').querySelector('span').textContent=seeking?'Locating':finding?'Loading':following&&query?.lat!=null&&!failed&&!stale()?'GPS live':'Live here'
   $('source').setAttribute('aria-busy',String(!!finding))
   $('camera').setAttribute('aria-pressed',!!stream)
   $('camera').querySelector('span').textContent=stream?'Stop camera':'Start camera'
@@ -159,7 +165,7 @@ function refreshHUD(){
   $('alertBar').textContent=alertText()+'  ›'
   for(const b of document.querySelectorAll('[data-layer]')){
     b.setAttribute('aria-pressed',layers[b.dataset.layer])
-    if(b.dataset.layer==='alerts')b.classList.toggle('warn',alerts().length>0||!!d.errors.alerts||expired())
+    if(b.dataset.layer==='alerts')b.classList.toggle('warn',alerts().length>0||!!d.errors.alerts&&!d.partial||expired())
   }
   updateMeasurement()
   satelliteChanged()
@@ -322,24 +328,32 @@ function setScan(active){
   clearProbe()
   lastScan=null
 }
+// Only a nearby observation from a GPS session may inform a camera reading.
+// Manual stations, blended values, sample skies and old fixes carry no prior.
+function scanContext(){
+  return following&&query?.lat!=null&&!stale()&&!state.data.estimate&&!state.data.demo&&!expired()?state.data:null
+}
 function scanTarget(result){
-  const {label,kind,detail,confidence,fraction,direction}=result
+  const {label,kind,detail,confidence,fraction,direction,prediction}=result
   if(direction&&rawPose?.reference==='Relative'&&!calibrated)direction.azimuth=null
   // Do not retain any camera pixels or masks with the field guide hint.
-  lastScan={label,kind,detail,confidence,fraction}
-  $('probeLabel').textContent=label
-  $('probeValue').textContent=coverage(result)
+  lastScan={label,kind,detail,confidence,fraction,prediction}
+  $('probeLabel').textContent=prediction?.name||label
+  $('probeValue').textContent=probability(prediction)
 }
 function updateProbe(time,w,h){
-  const target=probe.tick(time,video,w,h,tracking&&rawPose?pose:null)
+  const target=probe.tick(time,video,w,h,tracking&&rawPose?pose:null,scanContext())
   if(!target){
     // A low-rate mask should never appear locked to a different cloud.
     if(scanPose&&(Math.abs(delta(pose.heading-scanPose.heading))>2||
       Math.abs(pose.pitch-scanPose.pitch)>2||Math.abs(delta(pose.roll-scanPose.roll))>3)){
       $('probeMask').hidden=true
-      $('probeLabel').textContent='Aiming…'
-      $('probeValue').textContent=''
-      scanPose=null
+      // Retain the last name between frames, except after a large sweep.
+      if(Math.abs(delta(pose.heading-scanPose.heading))>10||Math.abs(pose.pitch-scanPose.pitch)>10){
+        $('probeLabel').textContent='Scanning…'
+        $('probeValue').textContent=''
+        scanPose=null
+      }
     }
     return
   }
@@ -353,7 +367,7 @@ function updateProbe(time,w,h){
 function inspect(x,y){
   if(!stream||!scanning||document.hidden)return
   const {w,h}=skyCanvas
-  const result=probe.sample(video,w,h,x,y,tracking&&rawPose?pose:null,true)
+  const result=probe.sample(video,w,h,x,y,tracking&&rawPose?pose:null,true,scanContext())
   scanTarget(result)
   show('reading',result)
 }
@@ -385,57 +399,62 @@ async function camera(){
     notice('Camera unavailable. Check site permissions or drag the demo sky.')
   }finally{cameraPending=false;startup.sync();refreshHUD()}
 }
+const samePosition=(a,b)=>a.lat===b.lat&&a.lon===b.lon&&!!a.demo===!!b.demo
 function useData(d){
-  const same=state.data.lat===d.lat&&state.data.lon===d.lon
+  const same=samePosition(state.data,d)
   const old=state.data.clouds[state.selected]
-  if(!same||d.demo!==state.data.demo)lastScan=null
+  if(!same||d.clouds.some(l=>l.baseFt>0))state.manualBase=null
+  if(!same)lastScan=null
   if(d.demo!==state.data.demo&&!manualSim)layers.sim=!!d.demo&&!stream&&!worldError
   state.data=d
-  state.selected=same?Math.max(0,d.clouds.findIndex(l=>l.cover===old?.cover&&l.baseFt===old?.baseFt)):0
-  if(!same){freeze=null;state.plane=0}
+  const match=same&&old&&d.clouds.findIndex(l=>l.cover===old.cover&&l.baseFt===old.baseFt)
+  state.selected=Number.isInteger(match)&&match>=0?match:Math.max(0,d.clouds.findIndex(l=>l.baseFt>0))
+  if(!same||old?.baseFt!==d.clouds[state.selected]?.baseFt)freeze=null
+  if(!same)state.plane=0
   if(!d.demo&&d.alerts.length&&(!same||d.alerts.some(a=>!lastAlertIds.has(a.id))))layers.alerts=true
   lastAlertIds=new Set(d.alerts.map(a=>a.id))
-  if(layers.goes&&(!same||!goes.loaded))goes.load(d.lat,d.lon)
+  if(layers.goes&&(!same||!goes.loaded&&!d.partial))goes.load(d.lat,d.lon)
   refreshHUD()
-  if(panel.open&&['forecast','alerts','summary','cloud','wind','fronts'].includes(mode))show(mode)
+  if(panel.open&&['forecast','alerts','summary','cloud','wind','fronts'].includes(mode)&&document.activeElement?.id!=='referenceHeight')show(mode)
 }
 let lastAlertIds=new Set()
-function demo(){
-  request?.abort();request=null;query=null;failed=false
-  close();useData(demoWeather)
-}
-async function load(point,auto=false){
-  request?.abort()
-  const next=request=new AbortController()
-  next.gps=point.lat!=null&&!auto
-  const timer=setTimeout(()=>next.abort(),18000)
-  refreshHUD()
-  try{
-    const d=await getWeather({...point,signal:next.signal})
-    if(request!==next)return
-    query=point;failed=false
-    useData(d)
-    if(next.gps)notice('Weather updated · '+(d.location||d.site||d.station||'GPS'),2500)
-    if(!auto&&Object.keys(d.errors).length)notice(Object.values(d.errors).join(' · '),6000)
-  }catch(e){
-    if(request!==next)return
-    if(auto||query===point)failed=true
-    notice((next.signal.aborted?'Request timed out':e.message)+'. Previous view retained.')
-  }finally{
-    clearTimeout(timer)
-    if(request===next){request=null;refreshHUD()}
+const feed=weatherFeed({
+  fetchWeather:getWeather,
+  busy(gps){loadingGPS=gps;refreshHUD()},
+  receive(report,point,auto){
+    query=point;failed=false;loadingGPS=false
+    useData(displayWeather(report))
+    if(!auto&&!report.partial&&Object.keys(report.errors).length)notice(Object.values(report.errors).join(' · '),5000)
+  },
+  error(message,retained){
+    if(retained)failed=true
+    notice(message+'. Previous view retained.')
   }
+})
+const gps=foregroundGPS(navigator.geolocation,p=>feed.position(p),()=>{
+  following=false
+  feed.cancel()
+  failed=true
+  loadingGPS=false
+  refreshHUD()
+  notice('GPS stopped. Tap Live here or select a station.')
+})
+const load=feed.load
+function demo(){
+  feed.reset();query=null;failed=false;loadingGPS=false
+  close();useData(demoWeather)
 }
 function locate(){
   startup.cancel()
   if(seeking)return
   close()
   const key=++locating
-  request?.abort();request=null
+  gps.stop();following=false;feed.cancel();loadingGPS=false
   seeking=true;refreshHUD()
   const fallback=()=>{
     if(key!==locating)return
     seeking=false;refreshHUD()
+    if(query?.station)load(query,true)
     show('location','Location unavailable. Allow location access and try again, or enter an airport station below.')
   }
   if(!navigator.geolocation)return fallback()
@@ -443,20 +462,23 @@ function locate(){
     navigator.geolocation.getCurrentPosition(({coords})=>{
       if(key!==locating)return
       seeking=false
+      following=true
       load({lat:coords.latitude,lon:coords.longitude})
+      if(!document.hidden)gps.start()
     },fallback,{timeout:10000,maximumAge:30000})
   }catch{fallback()}
 }
 function selectPoint(point){
   startup.cancel()
-  locating++;seeking=false;close()
+  locating++;seeking=false;following=false;gps.stop();feed.cancel();close()
   if(point)load(point)
   else demo()
 }
 function refresh(){
-  if(!state.data.demo&&!request&&!seeking)load(query,true)
+  if(!seeking&&(!document.hidden||immersive))return feed.refresh()
 }
-setInterval(()=>{if(!document.hidden||immersive)refresh()},90000)
+setInterval(refresh,60000)
+addEventListener('online',refresh)
 setInterval(()=>{
   refreshHUD()
   if(layers.fronts&&(!document.hidden||immersive)){
@@ -467,10 +489,18 @@ setInterval(()=>{
 },30000)
 document.addEventListener('visibilitychange',()=>{
   startup.sync()
-  if(document.hidden&&stream)stopCamera()
-  if(!document.hidden){resize();if(expired())refresh();if(layers.fronts){refreshHUD();boundaries.refresh()}}
+  if(document.hidden){
+    gps.stop()
+    if(stream)stopCamera()
+  }else{
+    resize()
+    if(following){feed.resume();gps.start()}
+    refresh()
+    if(layers.fronts){refreshHUD();boundaries.refresh()}
+  }
 })
-addEventListener('pagehide',stopCamera)
+addEventListener('pagehide',()=>{gps.stop();stopCamera()})
+addEventListener('pageshow',e=>{if(e.persisted&&!document.hidden){if(following)gps.start();refresh()}})
 video.addEventListener('resize',resize)
 addEventListener('resize',resize)
 function screenChanged(){
@@ -505,7 +535,7 @@ function toggle(layer){
   if(!immersive&&['alerts','fronts'].includes(layer)&&layers[layer])show(layer)
   refreshHUD()
 }
-for(const b of document.querySelectorAll('[data-layer]'))b.onclick=()=>toggle(b.dataset.layer)
+for(const b of document.querySelectorAll('[data-layer]'))b.onclick=()=>b.dataset.layer==='cloud'?show('cloud'):toggle(b.dataset.layer)
 $('camera').onclick=camera
 $('probe').onclick=()=>{setScan(!scanning);refreshHUD()}
 $('probeRead').onclick=()=>inspect()
@@ -563,7 +593,7 @@ function openView(heading,sub){
 }
 function show(view,message){
   releaseReading()
-  const d=state.data
+  const d=state.data, report=d.report||d
   const sub=[d.demo?'Sample':d.station||'GPS',d.location||d.site].filter(Boolean).join('  /  ')
   const previous=mode===view?panel.scrollTop:0
   mode=view
@@ -573,34 +603,54 @@ function show(view,message){
     openView('Weather source')
     note(message||(d.demo?'The sky demo uses a sample Shreveport observation and an illustrative sky. Switch to a live source below.':'Current point · '+d.lat.toFixed(4)+', '+d.lon.toFixed(4)+'  ·  '+(d.station||'No station')))
     button('Get live weather here',locate,true)
-    note('XRWX sends your coordinates to its weather server for nearby observations, forecasts and alerts. You can also choose an airport without GPS.')
+    note('GPS updates while this page is visible. XRWX sends your position to its weather server for observations, forecasts and alerts. Choose an airport or demo to stop following your location.')
     title('Airport station')
     const form=child(body,'form')
     const input=child(form,'input');input.type='text';input.maxLength=4;input.required=true;input.pattern='[A-Za-z][A-Za-z0-9]{3}';input.value=d.station||'KSHV';input.setAttribute('aria-label','ICAO station code')
     child(form,'button','Load live','action')
     form.onsubmit=e=>{e.preventDefault();selectPoint({station:input.value.toUpperCase()})}
-    if(!d.demo)button('Refresh weather',()=>{close();load(query)})
+    if(!d.demo&&query&&(following||query.station))button('Refresh weather',()=>{close();load(query)})
     button('View KSHV sky demo',()=>selectPoint(null))
   }else if(view==='summary'){
     openView(d.station||'Observation',sourceName(d))
     note([d.site,d.distanceKm>0.2?rangeLabel(d.distanceKm*1000,state.metric)+' from point':'',d.elevationM!=null?height(d.elevationM/.3048)+' MSL':''].filter(Boolean).join(' · '))
     if(d.errors.metar)note(d.errors.metar)
+    if(!d.demo)note('Checked '+shortTime(d.fetchedAt)+(failed?' · Last refresh failed':d.partial?' · NWS pending':' · Refreshes every minute'))
+    if(d.estimate){
+      const e=d.estimate
+      title('Estimated here')
+      if(e.tempC!=null)row('Temperature',temp(e.tempC)+(state.metric?'C':'F'))
+      if(e.dewpointC!=null)row('Dew point',temp(e.dewpointC)+(state.metric?'C':'F'))
+      if(e.windKt!=null)row('Surface wind',wind(d))
+      if(e.baseFt>0)row('Lowest base',height(e.baseFt)+' AGL')
+      note('The nearest report is over 25 km away. Closer stations get more weight by inverse distance squared. Conditions can change between sites.')
+      for(const site of e.stations){
+        const names={tempC:'temp',dewpointC:'dew point',windKt:'wind',baseFt:'base'}
+        row(site.station+' · '+rangeLabel(site.distanceKm*1000,state.metric),shortTime(site.observed))
+        child(body,'small',site.fields.map(k=>names[k]).filter(Boolean).join(' · '))
+      }
+      title('Reported at '+d.station)
+    }else if(d.distanceKm>25&&d.source){
+      note('Distant station. Too few comparable reports for a local estimate.')
+    }
     if(d.observed)note((stale()?'Stale observation · ':'')+new Date(d.observed).toUTCString())
-    row('Weather',d.weather)
-    row('Temperature / dew point',temp(d.tempC)+' / '+temp(d.dewpointC)+(state.metric?'C':'F'))
-    row('Visibility',d.visibilityMi==null?'—':Number((d.visibilityMi*(state.metric?1.609344:1)).toFixed(1))+(d.visibilityPlus?'+':'')+(state.metric?' km':' mi'))
-    row('Surface wind',wind(d)+(d.gustKt?' G '+speed(d.gustKt):''))
+    row('Weather',report.weather)
+    row('Temperature / dew point',temp(report.tempC)+' / '+temp(report.dewpointC)+(state.metric?'C':'F'))
+    row('Visibility',report.visibilityMi==null?'—':Number((report.visibilityMi*(state.metric?1.609344:1)).toFixed(1))+(report.visibilityPlus?'+':'')+(state.metric?' km':' mi'))
+    row('Surface wind',wind(report)+(report.gustKt?' G '+speed(report.gustKt):''))
     row('Altimeter',d.altimeterHpa==null?'—':state.metric?Math.round(d.altimeterHpa)+' hPa':(d.altimeterHpa/33.86389).toFixed(2)+' inHg')
-    row('Cloud base',height(base())+' AGL')
+    const reportedBase=report.clouds[state.selected]?.baseFt
+    row('Cloud base',reportedBase>0?height(reportedBase)+' AGL':'Unavailable')
     if(d.raw)child(body,'code',d.raw)
     button('Cloud profile & camera scan',()=>show('cloud'))
     button('NWS alerts',()=>show('alerts'))
     button('Change or refresh source',()=>show('location'))
   }else if(view==='wind'){
-    openView('Surface wind',sub)
+    openView(d.estimate?.windKt!=null?'Estimated wind':'Surface wind',sub)
+    if(d.estimate?.windKt!=null)note('Wind vectors from nearby stations are weighted by distance. Tap the temperature for contributing sites.')
     row('From',d.windDir==null||!d.windKt?wind(d):degrees(d.windDir)+' '+bearing(d.windDir))
     row('Speed',speed(d.windKt));row('Gust',speed(d.gustKt))
-    note('The arrow points downwind. Barbs mark the source in knots. Particles project one station wind across the view at a visual speed. Winds aloft can differ.')
+    note('The arrow points downwind. Barbs mark the source in knots. Particles illustrate surface flow across the view. Winds aloft can differ.')
     if(!d.windKt||d.windDir==null)note('Flow is hidden without a steady wind direction and speed.')
     if(d.windKt&&d.windDir!=null){
       const angle=(d.windDir-pose.heading)*Math.PI/180
@@ -616,14 +666,14 @@ function show(view,message){
       focus(heading){Object.assign(pose,{heading,pitch:14,roll:0});dirty=true}})
   }else if(view==='scan'){
     openView('Cloud scan','On device  /  Daylight')
-    note('Aim at an open patch of sky. Tap a cloud to inspect its texture and see which pixels look cloudy. Keep the sun out of view.')
+    note('Aim at a cloud in daylight. Tap to see the three most likely names and inspect the pixels. Keep the sun out of view.')
     if(stream){
       button(scanning?'Resume live scan':'Enable live scan',()=>{setScan(true);refreshHUD();close()},true)
       if(scanning)button('Turn off scan',()=>{setScan(false);refreshHUD();close()})
     }else if(xrSupport.vr&&!isPhone()){
       note('Use a phone for the live camera. You can explore the sample below in this browser.')
     }else button('Start camera',()=>{close();camera()},true)
-    note('Color and texture are analyzed on your device. No frames are saved or sent. You can scan without sharing your location.')
+    note('The scan runs on your device. No frames are saved or sent. With GPS, recent nearby cloud reports can help rank the matches.')
     child(body,'h2','Try a sample sky','scan-rule')
     note('Tap a cloud, then compare it with a patch of blue.')
     const practice=child(body,'button',null,'scan-practice')
@@ -639,10 +689,10 @@ function show(view,message){
     }
   }else if(view==='reading'){
     const reading=message
-    openView(reading.label,reading.example?'Sample sky  /  On device':'Camera  /  On device')
-    renderReading(reading,{body,child,note,row})
+    openView(reading.prediction?.name||reading.label,reading.example?'Sample sky  /  On device':'Camera  /  On device')
+    renderReading(reading,{body,child,note,row,openGuide:code=>show('guide',code)})
     const {options}=guideHint({scan:reading})
-    if(options.length){
+    if(!reading.prediction&&options.length){
       title('Compare shapes in the guide')
       const group=child(body,'div',null,'scan-options')
       for(const code of options){
@@ -656,36 +706,58 @@ function show(view,message){
       if(!d.demo&&d.source){
         child(body,'h2',(d.station||'Station')+' · '+shortTime(d.observed)+(stale()?' · Stale':''),'scan-rule')
         if(!d.clouds.length)note(d.skyCondition)
-        for(const l of d.clouds)row(l.cover+(l.type?' · '+l.type:''),l.baseFt>0?height(l.baseFt)+' AGL':'No reported base')
-        note('These are station observations. The camera cannot measure cloud height or match this patch to a reported layer.')
+        for(const l of (d.report||d).clouds)row(l.cover+(l.type?' · '+l.type:''),l.baseFt>0?height(l.baseFt)+' AGL':'No reported base')
+        note('The camera cannot measure cloud height or match this patch to a station layer.')
+        button('Choose grid height',()=>show('cloud'))
       }
     }
   }else if(view==='guide'){
     openView('Cloud field guide',sub)
-    appendGuide(body,{data:d,metric:state.metric,scan:lastScan,initial:message||d.clouds[state.selected]?.type})
+    appendGuide(body,{data:d.report||d,metric:state.metric,scan:lastScan,initial:message||lastScan?.prediction?.code||d.clouds[state.selected]?.type})
     button('Cloud profile',()=>show('cloud'))
   }else if(view==='cloud'){
     openView('Cloud profile',sub)
-    note('Choose a layer for range and GOES. Labels mark its reference angle at one mile, not a detected cloud location.')
+    note('Aim at least 2° above the horizon. The grid shows where your sightline crosses the selected base. Its range is horizontal.')
+    check('Show cloud base grid',layers.cloud,v=>layers.cloud=v)
     if(!d.clouds.length)note(d.errors.metar||d.skyCondition)
     d.clouds.forEach((l,i)=>{
       const b=child(body,'button',null,'row layer')
       child(b,'b',l.symbol)
       const desc=child(b,'span',l.name)
-      child(desc,'small',l.cover+(l.inferred?' · Height group':l.type?' · Reported':''))
+      child(desc,'small',l.cover+(l.estimated?' · Estimated':l.inferred?' · Height group':l.type?' · Reported':''))
       child(b,'span',height(l.baseFt??l.visibilityFt)+(i===state.selected&&l.baseFt>0?' ✓':''))
       b.disabled=!(l.baseFt>0)
       b.onclick=()=>{state.selected=i;freeze=null;state.plane=0;layers.cloud=true;refreshHUD();close()}
     })
-    note('Bases are AGL at the airport. Only explicit CB and TCU codes identify a cloud type. Vertical visibility is not a base.')
+    if(d.estimate?.baseFt>0)note('The lowest base is interpolated from nearby airports with similar decks. The temperature panel shows the original station report.')
+    if(!d.clouds.some(l=>l.baseFt>0)){
+      title('Try a reference height')
+      note('No base reported. You can plot a height you choose. It clears when the location changes or a reported base arrives.')
+      const form=child(body,'form')
+      const unit=state.metric?'m':'ft'
+      const input=child(form,'input')
+      input.id='referenceHeight'
+      input.type='number';input.required=true;input.inputMode='numeric'
+      input.min=state.metric?30:100;input.max=state.metric?18000:60000
+      input.placeholder=unit+' AGL'
+      input.setAttribute('aria-label','Reference height in '+unit+' AGL')
+      if(state.manualBase)input.value=Math.round(state.manualBase.baseFt*(state.metric ? .3048 : 1))
+      child(form,'button','Plot '+unit+' AGL','action')
+      form.onsubmit=e=>{
+        e.preventDefault()
+        if(d!==state.data&&(!samePosition(d,state.data)||state.data.clouds.some(l=>l.baseFt>0)))return show('cloud')
+        state.manualBase={manual:true,baseFt:Number(input.value)/(state.metric ? .3048 : 1),cover:'',symbol:''}
+        layers.cloud=true;freeze=null;refreshHUD();close()
+      }
+      if(state.manualBase)button('Remove reference',()=>{state.manualBase=null;freeze=null;refreshHUD();show('cloud')})
+    }else note('Heights are above ground at the airport. Only CB and TCU codes specify type. Vertical visibility gives no base. The camera cannot measure height.')
     button('Open cloud field guide',()=>show('guide'))
     title('Cloud simulation')
     note(simStatus()+'. Generated clouds use reported coverage and height. Their shapes, locations and drift are illustrative. The camera scan samples only the actual video.')
     if(!worldError)check('Generate clouds',layers.sim,()=>{toggle('sim');show('cloud')})
     title('On-device cloud scan')
-    note('Check the daylight sky by color and texture. Tap a cloud to inspect a single patch. The scanner uses only camera pixels.')
+    note('Tap a cloud to rank likely names from its shape, texture and any recent nearby station layers.')
     button('Open cloud scan',()=>show('scan'),true)
-    check('Show layer labels',layers.cloud,v=>layers.cloud=v)
   }else if(view==='forecast'){
     openView('Hourly forecast',d.demo?sub:'NWS '+(d.office||'')+'  /  '+(d.location||d.station||'GPS'))
     if(expired())note('Last update failed or is overdue. Times may be out of date.')
@@ -709,7 +781,7 @@ function show(view,message){
     const label=child(body,'label','Projection height','row')
     const plane=child(label,'select')
     for(const n of [0,1000,3000,5000,10000,15000]){
-      const option=child(plane,'option',n?height(n/.3048):base()?'Base · '+height(base()):'Assume 5 km')
+      const option=child(plane,'option',n?height(n/.3048):base()?(state.manualBase?'Manual':deck().estimated?'Est.':'Base')+' · '+height(base()):'Assume 5 km')
       option.value=n;option.selected=n===state.plane
     }
     plane.onchange=()=>{state.plane=+plane.value;dirty=true}
@@ -758,7 +830,7 @@ function show(view,message){
     button('About XRWX',()=>show('about'))
   }else{
     openView('XRWX 2.2','Armani Cassel  /  Sky viewer')
-    note('XRWX requests your location after five seconds for nearby observations, alerts and forecasts. Tap Skip to stay in the demo or Live here to locate immediately. Select the station for manual lookup. Start camera enables the rear camera and motion sensors.')
+    note('XRWX loads nearby weather immediately with existing GPS permission. Otherwise, a five-second countdown precedes the location request. Tap Skip to stay in the demo or Live here to locate immediately. Select the station for manual lookup. Start camera enables the rear camera and motion sensors.')
     note('Sim generates cloud layers from METAR coverage and height. Their appearance and placement are illustrative. Measure shows the original one-mile reference cylinder when 3D is available.')
     note('With Scan active, tap a cloud for an on-device daylight reading. Turn Scan off to tap the sky for the station profile. Tap the heading to align north or the wind dial for surface wind details.')
     note('Measure estimates horizontal distance using a flat base and the elevation angle. Terrain and actual bases vary. Tap the reticle to freeze the estimate.')
@@ -779,12 +851,12 @@ async function enter(xrMode){
     await startXR({mode:xrMode,scene:world?.enter(),onPose:world?.onPose,guideImage,onToggle:toggle,
       draw(c,w,h,p){xrPose=p;drawSky(c,w,h,p,state,true)},
       getState(){
-        const d=state.data, l=d.clouds[state.selected]
-        const distance=layers.range&&xrPose?groundRange(base(),xrPose.pitch):null
+        const d=state.data, l=deck()
+        const distance=(layers.range||layers.cloud)&&xrPose?groundRange(base(),xrPose.pitch):null
         return {
           layers,guide:xrGuide,front:boundaries.summary(),
-          station:d.station||'GPS',wind:layers.wind?wind(d):'',
-          cloud:layers.cloud&&l?[l.cover,l.name,height(base()),distance!=null?rangeLabel(distance,state.metric):''].join('  '):distance!=null?rangeLabel(distance,state.metric):d.weather,
+          station:d.station||'GPS',wind:layers.wind?(d.estimate?.windKt!=null?'Est. ':'')+wind(d):'',
+          cloud:layers.cloud&&l?[l.manual?'Manual':l.estimated?'Est.':l.cover,height(base())+' AGL',distance!=null?rangeLabel(distance,state.metric):''].filter(Boolean).join('  '):distance!=null?rangeLabel(distance,state.metric):d.weather,
           alert:layers.alerts&&!d.demo&&(expired()||alerts().length||d.errors.alerts)?alertText():'',
           status:[d.demo?'Sample':stale()?'Stale':d.source||'No METAR',shortTime(d.observed),layers.sim&&world?simStatus():'',layers.goes?goes.status+' '+goes.time:''].filter(Boolean).join(' · ')
         }
@@ -836,4 +908,5 @@ if(station&&/^[a-z][a-z0-9]{3}$/i.test(station)){
   if(view==='sim')manualSim=true
   openRequestedView()
   startup.sync()
+  startup.resumeGranted(navigator.permissions)
 }

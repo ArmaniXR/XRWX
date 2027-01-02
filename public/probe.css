@@ -15,7 +15,7 @@
 #probeRead strong{font:700 16px ui-monospace,monospace}
 #probeRead strong:empty{display:none}
 #probeRead svg:last-child{width:16px}
-#probeRead strong:after{content:'of box';display:block;text-align:center;color:#c7d7db;font:500 10px system-ui,sans-serif}
+#probeRead strong:after{content:'est. prob.';display:block;text-align:center;color:#c7d7db;font:500 10px system-ui,sans-serif}
 .scan-photo{position:relative;flex:none;aspect-ratio:1;width:min(43%,160px);background:#061624}
 .scan-photo canvas{position:absolute;inset:0;width:100%;height:100%}
 .scan-photo:before{content:'';position:absolute;top:50%;left:50%;translate:-50% -50%;width:7px;height:7px;z-index:1;border-radius:50%;border:1px solid white;box-shadow:0 0 0 1px #0a283f88,0 0 0 2px #73ff8e}
@@ -39,6 +39,29 @@
 }
 @media(max-height:500px){
   #probeRead small{display:none}
-  #probeRead strong:after{display:inline;content:' area'}
+  #probeRead strong:after{display:inline;content:' est.'}
   #probeRead b:before{content:'SCAN  ';color:var(--mint);font:600 10px ui-monospace,monospace}
+}
+
+.scan-ranks{margin:3px 0 10px}
+.scan-ranks small{font-size:10px;letter-spacing:.85px}
+.scan-ranks button{display:flex;position:relative;justify-content:space-between;align-items:center;width:100%;padding:10px 0 9px;min-height:41px;font-size:14px;color:#d3e5ed}
+.scan-ranks button:first-of-type{color:var(--mint);font-size:16px;font-weight:650}
+.scan-ranks button:after,.scan-ranks i{position:absolute;bottom:0;left:0;content:'';width:100%;height:3px;border-radius:4px;background:#afcfea26}
+.scan-ranks i{background:currentColor}
+.scan-ranks span:after{content:'  ›';opacity:.75}
+.scan-ranks strong{font-family:ui-monospace,Menlo,monospace}
+.scan-ranks + p{font-size:13px;line-height:1.4;margin:12px 0}
+.scan-ranks ~ .scan-reading .scan-photo{width:min(38%,124px)}
+.scan-ranks ~ .scan-reading .scan-data b{font-size:22px;color:white}
+#probeValue{text-align:center}
+#probeRead strong:after{letter-spacing:0}
+#feeds #probeRead{padding:7px 11px;gap:10px}
+#probeRead small{font-size:8px}
+#referenceHeight{color:white;background:#142f46;border:1px solid var(--line);border-radius:12px;min-width:0;width:52%;font:16px ui-monospace,monospace;padding:12px}
+#temp.estimated{font-size:clamp(24px,7.5vw,38px);color:var(--mint)}
+#station.estimated{color:var(--mint)}
+@media(max-width:365px),(max-height:500px){
+  #feeds #probeRead{padding:5px 8px;gap:6px}
+  #temp.estimated{font-size:23px}
 }
