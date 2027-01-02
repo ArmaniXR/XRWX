@@ -231,62 +231,132 @@ function streams(c,w,h,pose,data,t,plane,xr){
 }
 function wrapCoord(a){return a-Math.floor(a)}
 
-// Label each deck at its intersection with the original one-mile reference
-// cylinder. These are reference angles, not detections at a specific bearing.
-function labels(c,w,h,pose,layers,metric,selected,xr,flags){
-  const small=w<700||h<480,s=small ? .82 : 1
-  const f=w/2/Math.tan(pose.hfov*deg/2), mid=h/2
-  const candidates=layers.map((l,i)=>({l,i})).filter(({l})=>l.baseFt>0)
-  const ordered=candidates.sort((a,b)=>Number(b.i===selected)-Number(a.i===selected))
-  const done=[]
-  for(const {l,i} of ordered){
-    const angle=Math.atan2(l.baseFt,5280)-pose.pitch*deg
-    if(Math.abs(angle)>Math.PI/2)continue
-    const offset=-Math.tan(angle)*f
-    const right=(i%2===1), sign=right?1:-1
-    const lx=w*(right ? (w<380?.74:.69) : (w<380?.26:.31))
-    const ax=w/2+sign*(small ? .072 : .126)*w
-    const roll=pose.roll*deg
-    const x=w/2+(ax-w/2)*Math.cos(roll)-offset*Math.sin(roll)
-    const y=mid+offset*Math.cos(roll)+(ax-w/2)*Math.sin(roll)
-    if(y<0||y>h||x<0||x>w)continue
-    const text=heightLabel(l.baseFt,metric)
-    const typ=l.type||l.name
-    const size=small?133:161, bh=small?46:54
-    const top=xr?65:(h<501?78:w<=880?Math.min(202,h*.31):h<680?120:145)+(flags.alerts?32:0)
-    const bottom=xr?h-65:h-(h<501?73:w<=880?(h<=710?142:165):140)-(flags.goes?46:0)
-    if(bottom-top<bh)continue
-    let cy=clamp(y+sign*(small?-40:-52),top+bh/2,bottom-bh/2)
-    let cx=clamp(lx,size/2+10,w-size/2-10)
-    if(small&&Math.abs(cy-mid)<72){
-      const side=flags.horizon&&y<mid-12?-1:-sign
-      cy=clamp(mid+side*78,top+bh/2,bottom-bh/2)
-      if(side<0&&!right)cy=clamp(Math.min(cy,y-40),top+bh/2,bottom-bh/2)
-    }
-    if(flags.horizon&&Math.abs(pose.roll)<30){
-      const limit=mid+Math.tan(pose.pitch*deg)*f/Math.cos(roll)+(cx-w/2)*Math.tan(roll)
-      if(cy+bh/2>limit-11&&cy-bh/2<limit+44)cy=Math.max(top+bh/2,limit-12-bh/2)
-      if(cy+bh/2>limit-10&&cy-bh/2<limit+44)continue
-    }
-    if(done.some(p=>Math.abs(cy-p.cy)<bh+8&&Math.abs(cx-p.cx)<size+7))continue
-    if(small&&w<550&&Math.abs(cy-mid)<43)continue
-    if(small&&flags.range&&cy>mid&&cy<mid+91)continue
-    done.push({cx,cy})
-    c.save();c.strokeStyle='#ffffffdb';c.lineWidth=1.2;c.shadowColor='#00243c';c.shadowBlur=4
-    const left=cx-size/2, end=cx-sign*(size/2-18)
-    c.beginPath();c.moveTo(x,y);c.lineTo(end,cy);c.lineTo(cx,cy);c.stroke()
-    c.fillStyle=mint;circle(c,x,y,3.4,true);circle(c,x,y,6.4)
-    c.shadowBlur=0;c.fillStyle='#051e34e0';c.strokeStyle=i===selected?'#83ff9cdb':'#daeaff6b'
-    box(c,left,cy-bh/2,size,bh,11)
-    c.textBaseline='middle';c.textAlign='left';c.fillStyle=mint
-    const sx=left+22*s
-    c.strokeStyle=mint;c.lineWidth=1.6;circle(c,sx,cy,9*s)
-    c.beginPath();c.moveTo(sx,cy);c.arc(sx,cy,8.7*s,-tau/4,tau*((({FEW:.25,SCT:.5,BKN:.75,OVC:1})[l.cover]||0)-.25));c.fill()
-    c.font='bold '+(small?13:16)+'px system-ui';c.fillStyle=lightGreen;c.fillText(text,left+42*s,cy-9*s,size-48*s)
-    c.fillStyle='#caffcc';c.font='500 '+(small?10:12)+'px system-ui';c.fillText(l.cover+' · '+typ,left+42*s,cy+10*s,size-48*s)
-    c.restore()
+// A horizontal patch in east/north/up metres. Its center follows the
+// sightline, but individual grid lines stay anchored to the ground. Both
+// the phone and A-Frame's directional XR surface use this same projection.
+export function baseProjection(w,h,pose,ft){
+  const distance=groundRange(ft,pose.pitch)
+  if(distance==null||!Number.isFinite(distance)||!Number.isFinite(ft)||
+    !(w>0&&h>0&&pose.hfov>0&&pose.hfov<180))return null
+  const {forward,right,up}=cameraAxes(pose)
+  const focal=w/2/Math.tan(pose.hfov*deg/2)
+  const altitude=.3048*ft, slant=Math.hypot(distance,altitude)
+  const east=forward[0]*slant,north=forward[1]*slant
+  // Keep even the closest corner in front of the observer on wide XR views.
+  const half=slant*Math.min(.38,.31*Math.min(w,h)/focal)
+  // Use a 1/2/5 metre scale so cells remain distinguishable as range changes.
+  const ideal=half/5, unit=10**Math.floor(Math.log10(ideal))
+  const step=unit*(ideal/unit<1.5?1:ideal/unit<3.3?2:ideal/unit<7?5:10)
+  function project(e,n){
+    const dot=v=>e*v[0]+n*v[1]+altitude*v[2]
+    const scale=focal/dot(forward)
+    return [w/2+scale*dot(right),h/2-scale*dot(up)]
   }
+  return {distance,east,north,half,step,project}
 }
+
+export function baseLayer(state){
+  const selected=state.data.clouds[state.selected]
+  return selected?.baseFt>0?selected:state.manualBase
+}
+
+function baseMesh(c,w,h,pose,state,xr,layer,plane){
+  const {scanning}=state
+  const mesh=baseProjection(w,h,pose,layer?.baseFt)
+  if(!mesh)return
+  const {east,north,half,step,project}=mesh
+  c.save()
+  // Leave a clear window through the grid at the center of the reticle.
+  c.beginPath();c.rect(0,0,w,h)
+  const radius=xr?12:w<700?19:25
+  c.moveTo(w/2+radius,h/2);c.arc(w/2,h/2,radius,0,tau)
+  c.clip('evenodd')
+  c.beginPath()
+  c.moveTo(...project(east-half,north-half))
+  c.lineTo(...project(east+half,north-half))
+  c.lineTo(...project(east+half,north+half))
+  c.lineTo(...project(east-half,north+half))
+  c.closePath()
+  const alpha=(scanning ? .56 : 1)*clamp(pose.pitch/6,.38,1)
+  c.globalAlpha=alpha;c.fillStyle='#08835e21';c.fill()
+  function stroke(a,b,offset){
+    const fade=c.createLinearGradient(...a,...b)
+    fade.addColorStop(0,'#8affa700');fade.addColorStop(.18,'#9cffad')
+    fade.addColorStop(.82,'#9cffad');fade.addColorStop(1,'#8affa700')
+    const strength=alpha*clamp((1-Math.abs(offset)/half)*3.5,0,1)
+    c.globalAlpha=strength*.32;c.lineWidth=xr?3:2.1;c.strokeStyle='#013737'
+    line(c,...a,...b)
+    c.globalAlpha=strength*.72;c.lineWidth=xr?1.6:1;c.strokeStyle=fade
+    c.stroke()
+  }
+  for(let e=step*Math.ceil((east-half)/step);e<east+half;e+=step)
+    stroke(project(e,north-half),project(e,north+half),e-east)
+  for(let n=step*Math.ceil((north-half)/step);n<north+half;n+=step)
+    stroke(project(east-half,n),project(east+half,n),n-north)
+  c.restore()
+  // Immersive mode already has a stereo, head-relative instrument readout.
+  if(!xr)baseReadout(c,w,h,state,layer,mesh.distance,plane)
+}
+
+function baseReadout(c,w,h,state,layer,distance,plane){
+  const {data,metric,layers,scanning}=state
+  const source=layer.manual?'SET':layer.estimated?'EST':data.demo?'DEMO':data.station||'OBS'
+  const small=w<700||h<500, mobile=w<=880&&h>500
+  const top=(mobile?(h<=710?184:198):h<=500?70:124)+(layers.alerts?36:0)
+  const frame=scanning?Math.min(128,.215*Math.min(w,h)):0
+  const bh=small?26:31
+  const gap=Math.max(frame+bh/2+5,Math.min(h*.14,small?81:105))
+  let y=Math.min(h/2-43,Math.max(top+bh/2,h/2-gap))
+  // Reserve room for the elevation tape and the vane, including its raised
+  // position when the horizon is close to the center of the screen.
+  const left=layers.wind&&mobile&&w<491?90:10
+  const right=small?63:100
+  let width=Math.min(small?206:247,w-left-right)
+  if(width<145||y<bh/2)return
+  let x=clamp((w-width)/2,left,w-width-right)
+  let compact=false
+  if(layers.horizon){
+    // At steep roll, slide the readout onto the sky side of the rose.
+    // Prefer a shorter readout to painting over a compass sector.
+    const side=Math.sin(plane.angle), vertical=Math.abs(Math.cos(plane.angle))
+    const clear=()=>{
+      const center=plane.sky(x+width/2,y)
+      const span=(width*Math.abs(side)+bh*vertical)/2
+      return center-span>10||center+span<-(small?37:47)
+    }
+    const bottom=mobile?h-(h<=710?146:170):h-(h<=500?74:134)
+    if(!clear()&&!layers.range&&Math.cos(plane.angle)<0&&
+      h-y+bh/2<bottom-(scanning?58:0)-(layers.goes?40:0)-(layers.fronts?40:0))y=h-y
+    if(!clear()){
+      x=side>0?w-right-width:left
+      if(!clear()){
+        compact=true
+        width=133
+        x=side>0?w-right-width:left
+        if(!clear())return
+      }
+    }
+  }
+  c.save()
+  c.fillStyle='#041e2dec';c.strokeStyle='#83ff9cba';c.lineWidth=1
+  box(c,x,y-bh/2,width,bh,8)
+  if(compact)width/=.71
+  c.textAlign='center';c.textBaseline='middle'
+  c.font='600 '+(small?10:12)+'px ui-monospace,monospace'
+  c.fillStyle=layer.manual||layer.estimated?'#ffe2a6':'#c7ebd8'
+  c.fillText(source,x+width*.115,y+1,width*.17)
+  c.strokeStyle='#b5ffd45c'
+  line(c,x+width*.23,y-6,x+width*.23,y+6)
+  c.fillStyle=lightGreen
+  c.font='bold '+(small?13:16)+'px system-ui'
+  c.fillText(heightLabel(layer.baseFt,metric),x+width*.405,y,width*.30)
+  c.font='600 '+(small?10:12)+'px ui-monospace,monospace'
+  c.fillText('AGL',x+width*.62,y+1,width*.11)
+  c.fillStyle='#edfff4'
+  if(!compact)c.fillText('↔ '+rangeLabel(distance,metric),x+width*.835,y+1,width*.28)
+  c.restore()
+}
+
 // Project a sparse sky coordinate net for remote observation. No cloud
 // photograph is mixed into a remote station's live weather or GOES image.
 let gridCache
@@ -330,16 +400,16 @@ function grid(c,w,h,pose){
   c.restore()
 }
 export function drawSky(c,w,h,pose,state,xr=false,showGrid=false){
-  const {data,layers,goes,metric,selected,animate}=state
-  const base=data.clouds[selected]?.baseFt
+  const {data,layers,goes,animate}=state
+  const layer=baseLayer(state),base=layer?.baseFt
   c.save()
   if(layers.goes)goes.draw(c,w,h,pose,state.plane||base*.3048)
   if(showGrid)drawGrid(c,w,h,pose)
   const plane=horizonPlane(w,h,pose)
   if(layers.wind)streams(c,w,h,pose,data,animate?performance.now()/1000:0,plane,xr)
+  if(layers.cloud)baseMesh(c,w,h,pose,state,xr,layer,plane)
   const front=layers.fronts&&state.front
   if(layers.horizon||front)drawHorizon(c,w,h,pose,plane,layers.horizon,front,xr)
-  if(layers.cloud)labels(c,w,h,pose,data.clouds,metric,selected,xr,layers)
   if(!xr){
     elevation(c,w,h,pose,w<700||h<500,layers.horizon&&plane)
     c.translate(w/2,h/2);c.shadowColor='#082741a8';c.shadowBlur=4

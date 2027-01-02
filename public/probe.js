@@ -1,6 +1,7 @@
 // Screen-space targeting for an object-fit:cover camera or a local example.
 // The input is always the source media, never the HUD or the A-Frame scene.
 import {analyzeTarget} from './vision.js'
+import {rankGenera} from './genus.js'
 import {cameraAxes} from './goes.js'
 
 const size=128
@@ -50,7 +51,7 @@ export function paintCloudMask(canvas,mask){
 
 export function makeProbe(){
   let buffer,ctx,next=0,period=500
-  function sample(source,w,h,x=w/2,y=h/2,pose=null,inspect=false){
+  function sample(source,w,h,x=w/2,y=h/2,pose=null,inspect=false,data=null){
     const camera=source.videoWidth!=null
     const sw=camera?source.videoWidth:source.naturalWidth
     const sh=camera?source.videoHeight:source.naturalHeight
@@ -70,20 +71,21 @@ export function makeProbe(){
       ctx.drawImage(source,box.left,box.top,box.side,box.side,0,0,size,size)
       const pixels=ctx.getImageData(0,0,size,size)
       const result=analyzeTarget(pixels.data)
+      const prediction=rankGenera(pixels.data,result,camera?data:null)
       // Keep an image only while the user is inspecting a tapped crop.
-      return {...result,box,direction,pixels:inspect?pixels:null}
+      return {...result,prediction,box,direction,pixels:inspect?pixels:null}
     }catch{
       return unknown('Image unavailable','Could not read this image. Check camera access and try again.')
     }finally{
       ctx?.clearRect(0,0,size,size)
     }
   }
-  function tick(time,source,w,h,pose){
+  function tick(time,source,w,h,pose,data=null){
     if(time<next)return null
     const begin=performance.now()
-    const result=sample(source,w,h,w/2,h/2,pose)
+    const result=sample(source,w,h,w/2,h/2,pose,false,data)
     // 2 Hz is sufficient for aiming. Back off if canvas readback is costly.
-    if(performance.now()-begin>12)period=1000
+    period=performance.now()-begin>12?1000:500
     next=time+period
     return result
   }
@@ -94,12 +96,27 @@ export function makeProbe(){
   return {sample,tick,reset}
 }
 
+export const probability=rank=>rank?Math.round(rank.probability*100)+'%':''
 export const coverage=result=>result.fraction==null?'':Math.round(result.fraction*100)+'%'
 
 // The held preview exists only inside the result panel. The camera continues
 // to preview behind it, while the sampler pauses until the panel is closed.
-export function renderReading(result,{body,child,note,row}){
-  const {pixels,mask,direction}=result
+export function renderReading(result,{body,child,note,row,openGuide}){
+  const {pixels,mask,direction,prediction}=result
+  if(prediction){
+    const ranks=child(body,'div',null,'scan-ranks')
+    child(ranks,'small','Estimated probability · Top 3 of 10')
+    for(const item of [prediction,...prediction.alternatives]){
+      const b=child(ranks,'button')
+      b.setAttribute('aria-label',item.name+', '+probability(item)+'. Open field guide')
+      child(b,'span',item.name)
+      child(b,'strong',probability(item))
+      const bar=child(b,'i')
+      bar.style.width=(100*item.probability)+'%'
+      b.onclick=()=>openGuide(item.code)
+    }
+    note(prediction.evidence.join(' '))
+  }
   if(pixels){
     const group=child(body,'div',null,'scan-reading')
     const photo=child(group,'div',null,'scan-photo')
@@ -108,9 +125,9 @@ export function renderReading(result,{body,child,note,row}){
     crop.getContext('2d').putImageData(pixels,0,0)
     crop.setAttribute('aria-label','Inspected patch of sky')
     const read=child(group,'div',null,'scan-data')
-    child(read,'small','Cloud-like area')
+    child(read,'small','Cloud pixels')
     child(read,'b',coverage(result)||'—')
-    child(read,'span',mask?'of this square':'No estimate')
+    child(read,'span',mask?'of sampled area':'No estimate')
     if(mask&&result.fraction>0){
       const outline=child(photo,'canvas')
       outline.width=outline.height=size
@@ -125,8 +142,12 @@ export function renderReading(result,{body,child,note,row}){
       }
     }
   }
-  note(result.detail)
-  if(mask)note('The label describes the center. Green marks likely cloud pixels in the square. This percentage covers only the sampled area.')
+  if(prediction){
+    child(body,'p','Tap a name for its field guide. Scores are uncalibrated estimates from the pattern at the center. Green shows likely cloud pixels across the square.','note')
+  }else{
+    note(result.detail)
+    if(mask)note('The label describes the center. Green marks likely cloud pixels across the square.')
+  }
   if(direction){
     const angle=Math.round(direction.elevation)+'° elevation'
     const head=direction.azimuth==null?'':String(Math.round(direction.azimuth)%360).padStart(3,'0')+'° · '

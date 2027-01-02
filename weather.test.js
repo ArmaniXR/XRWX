@@ -51,6 +51,8 @@ test('nearest recent report wins, with stale and missing station fallback', () =
   assert.equal(selectReport(ids, reports, now), reports[3])
   assert.equal(selectReport(ids, reports.slice(0,1), now), reports[0])
   assert.equal(selectReport(ids, [obs('KSHV',181)], now), undefined)
+  assert.equal(selectReport(ids, [obs('KSHV',85), obs('KDTN',10)], now).icaoId, 'KDTN')
+  assert.equal(selectReport(ids, [obs('KSHV',50), obs('KDTN',10)], now).icaoId, 'KSHV')
 })
 
 test('validation rejects invalid coordinates, station codes and provider URL injection', async t => {
@@ -137,4 +139,154 @@ test('total outage never substitutes sample data for live readings', async t => 
   assert.deepEqual(Object.keys(w.errors).sort(), ['alerts','forecast','metar'])
   assert.equal(w.tempC,null)
   assert.equal(w.observed,null)
+})
+
+test('early GPS response shares one METAR lookup and keeps the estimate separate from the station', async t => {
+  const now = Math.floor(Date.now() / 1000)
+  const raw = 'KSEP 021200Z 35010KT BKN020'
+  const pending = Promise.withResolvers()
+  let awc = 0
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('aviationweather.gov/')) {
+      awc++
+      return Response.json([
+        { icaoId:'KMNZ', obsTime:now, temp:24, dewp:14, wdir:10, wspd:10, rawOb:'KMNZ OVC024' },
+        { icaoId:'KSEP', obsTime:now, temp:18, dewp:8, wdir:350, wspd:10, rawOb:raw, fltCat:'MVFR' },
+        { icaoId:'KSEP', obsTime:now-60, temp:41 },
+        { icaoId:'KGDJ', obsTime:now-91*60, temp:40, rawOb:'KGDJ CLR' },
+        { icaoId:'KMKN', obsTime:now, temp:50, rawOb:'KMKN NIL' }
+      ])
+    }
+    await pending.promise
+    return new Response(null, {status:503})
+  })
+  const url = '/api/weather?lat=32&lon=-98'
+  const full = request(url)
+  const {data:w} = await request(url + '&fast=1')
+  pending.resolve()
+  assert.equal(w.partial,true)
+  assert.match(w.errors.alerts, /pending/)
+  assert.equal(w.lat,32)
+  assert.equal(w.lon,-98)
+  assert.equal(w.raw,raw)
+  assert.equal(w.station,'KSEP')
+  assert.equal(w.tempC,18)
+  assert.equal(w.clouds[0].baseFt,2000)
+  assert.equal(w.flightCategory,'MVFR')
+  const e = w.estimate
+  assert.equal(e.method,'IDW²')
+  assert.deepEqual(e.stations.map(s => s.station),['KSEP','KMNZ'])
+  assert.equal(e.stations[0].raw,raw)
+  assert.equal(e.stations[0].distanceKm,w.distanceKm)
+  assert.equal(e.stations[0].observed,w.observed)
+  assert.deepEqual(e.stations[1].fields,['tempC','dewpointC','windKt','windDir','baseFt'])
+  assert.equal(e.tempC,20.1)
+  assert.equal(e.dewpointC,10.1)
+  assert.equal(e.windDir,357)
+  assert.equal(e.windKt,10)
+  assert.equal(e.baseFt,2100)
+  assert.equal(e.flightCategory,undefined)
+  const {data:final} = await full
+  assert.equal(awc,1)
+  assert.equal(final.partial,false)
+  assert.ok(final.errors.alerts)
+  assert.deepEqual(final.estimate,e)
+  const explicit = await request(url + '&station=KSEP&fast=1')
+  assert.equal(explicit.data.estimate,null)
+  assert.equal(explicit.data.station,'KSEP')
+})
+
+test('GPS movement reuses measurements for at most 60s but recomputes distances on each request', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(globalThis, 'fetch', async () => Response.json([
+    { icaoId:'KCVN', obsTime:now/1000, temp:11, wspd:10, wdir:'VRB', rawOb:'KCVN BKN015' },
+    { icaoId:'KCVS', obsTime:now/1000, temp:3, wspd:20, wdir:30, rawOb:'KCVS CLR' }
+  ]))
+  const url = '/api/weather?fast=1&lon=-102.77&lat='
+  const {data:first} = await request(url + '34.45')
+  assert.ok(first.estimate.tempC > 3 && first.estimate.tempC < 11)
+  assert.equal(first.estimate.windKt,undefined)
+  assert.equal(first.estimate.baseFt,undefined)
+  now += 59000
+  const {data:second} = await request(url + '34.4501')
+  assert.notEqual(first.distanceKm,second.distanceKm)
+  assert.equal(fetch.mock.callCount(),1)
+  now += 1001
+  const {data:third} = await request(url + '34.45')
+  assert.notEqual(first.observed,third.observed)
+  assert.equal(fetch.mock.callCount(),2)
+})
+
+test('no estimate for nearby, duplicate, stale, isolated or non-independent readings', async t => {
+  const now = Date.now()/1000
+  const obs = (icaoId, other) => ({icaoId, obsTime:now, temp:20, ...other})
+  const sets = [
+    [obs('KSEP'),obs('KGDJ')],
+    [obs('KPEQ'),obs('KPEQ',{temp:42}),obs('KCNM',{obsTime:now-7200}),obs('KVHN')],
+    [obs('KJCT'),obs('KERV',{lat:nearby(30.1,-99.6)[0].lat,lon:nearby(30.1,-99.6)[0].lon})]
+  ]
+  t.mock.method(globalThis, 'fetch', async () => Response.json(sets.shift()))
+  for (const [lat,lon] of [[32.1,-98],[31.7,-104],[30.1,-99.6]]) {
+    const {data:w} = await request('/api/weather?fast=1&lat=' + lat + '&lon=' + lon)
+    assert.equal(w.tempC,20)
+    assert.equal(w.estimate,null)
+  }
+})
+
+test('base estimates are withheld across terrain, mismatched layers, time offsets and convective reports', async t => {
+  let now = Date.now()
+  t.mock.method(Date,'now',() => now)
+  let second
+  t.mock.method(globalThis, 'fetch', async () => Response.json([
+    { icaoId:'KBBD', obsTime:now/1000, temp:12, rawOb:'KBBD BKN020 OVC021' },
+    { icaoId:'K81R', obsTime:now/1000, temp:15, rawOb:'K81R OVC020', elev:554, ...second }
+  ]))
+  for (second of [
+    {elev:381}, {rawOb:'VV002'}, {rawOb:'BKN055'}, {rawOb:'FEW020 BKN045'},
+    {rawOb:'BKN020CB'}, {rawOb:'BKN///'}, {obsTime:now/1000-45*60},
+    {rawOb:'OVC025'}, {rawOb:'VCTS BKN020'}, {wxString:'TSRA'}
+  ]) {
+    const {data:w} = await request('/api/weather?fast=1&lat=31&lon=-99')
+    assert.ok(w.estimate.tempC > 12)
+    assert.equal(w.estimate.baseFt,undefined)
+    now += 61000
+  }
+})
+
+test('NWS fallback handles a remote site outage without duplicating failures or fabricating a wind direction', async t => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url)
+    if (/\/stations\/(KDYS|KABI)\//.test(url)) return Response.json({properties:{
+      timestamp:new Date().toISOString(), windSpeed:{value:0,unitCode:'wmoUnit:kt'}
+    }})
+    throw new Error('offline')
+  })
+  const url = '/api/weather?lat=33&lon=-100'
+  const {data:early} = await request(url + '&fast=1')
+  assert.equal(calls.length,4)
+  assert.equal(early.source,'NWS')
+  assert.equal(early.estimate.windKt,0)
+  assert.equal(early.estimate.windDir,null)
+  const {data:full} = await request(url)
+  assert.equal(calls.length,6)
+  assert.equal(new Set(calls).size,6)
+  assert.deepEqual(full.estimate,early.estimate)
+  assert.ok(full.errors.alerts)
+  const empty = await request('/api/weather?station=KBOS&fast=1')
+  assert.equal(empty.status,503)
+  assert.ok(empty.data.error)
+})
+
+test('a stale fallback is available on the full response only', async t => {
+  const late = {icaoId:'KSEA', obsTime:Date.now()/1000-95*60, temp:9}
+  t.mock.method(globalThis, 'fetch', async url =>
+    url.includes('aviationweather.gov/') ? Response.json([late]) : new Response(null,{status:503}))
+  const url = '/api/weather?station=KSEA'
+  assert.equal((await request(url + '&fast=1')).status,503)
+  const {data:w} = await request(url)
+  assert.equal(w.stale,true)
+  assert.equal(w.tempC,9)
+  assert.equal(w.estimate,null)
 })

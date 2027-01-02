@@ -74,3 +74,24 @@ test('overlay marks boundaries more strongly than interiors and skips rejected r
   paintCloudMask(canvas,null)
   assert.equal(pixels,null)
 })
+
+test('daylight inspection keeps genus probability separate from pixel coverage, with no METAR prior in practice',async t=>{
+  const {probability,coverage}=await import('./public/probe.js')
+  const data=new Uint8ClampedArray(128*128*4)
+  for(let i=0;i<128*128;i++)data.set(Math.hypot(i%128-64,(i>>7)-64)<17?[220,230,235,255]:[71,120,199,255],i*4)
+  const ctx={drawImage(){},clearRect(){},getImageData:()=>({data})}
+  globalThis.document={createElement:()=>({getContext:()=>ctx})}
+  t.after(()=>{delete globalThis.document})
+  const probe=makeProbe()
+  const station={source:'AWC',distanceKm:2,observed:new Date().toISOString(),clouds:[{cover:'FEW',baseFt:1500}]}
+  const camera={videoWidth:1920,videoHeight:1080,readyState:4}
+  const picture={naturalWidth:1920,naturalHeight:1080}
+  const read=source=>probe.sample(source,390,664,195,332,null,true,station)
+  const target=read(camera),practice=read(picture)
+  assert.equal(target.prediction.name,'Cumulus')
+  assert.equal(target.prediction.evidence.length,2)
+  assert.equal(practice.prediction.evidence.length,1)
+  assert.notEqual(probability(target.prediction),coverage(target))
+  assert.equal(coverage(target),coverage(practice))
+  assert.equal(probability(null),'')
+})

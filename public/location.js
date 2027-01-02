@@ -28,5 +28,17 @@ export function locationCountdown({visible,display,locate}){
     clearTimeout(timer)
     timer=setTimeout(sync,Math.ceil(left-(seconds-1)*1000))
   }
-  return {sync,cancel}
+  // A returning visitor can already have granted location permission. A
+  // delayed permissions reply must never override Skip or an airport choice.
+  async function resumeGranted(permissions){
+    if(!permissions?.query||remaining===null)return
+    try{
+      const access=await permissions.query({name:'geolocation'})
+      if(access.state==='granted'&&remaining!==null&&visible()){
+        cancel()
+        locate()
+      }
+    }catch{ /* Some browsers expose geolocation without the Permissions API. */ }
+  }
+  return {sync,cancel,resumeGranted}
 }

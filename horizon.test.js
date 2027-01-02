@@ -38,7 +38,9 @@ test('rose and front labels stay finite and respect heading, tilt and display si
       front:{points:[[-5,20],[5,20]],bearing:0,label:'Cold front',color:'#fff'}}
     const pose={pitch:14,heading:359,roll:0,hfov:360/Math.PI*Math.atan(w/(2*Math.max(w*.316,h*.66)))}
     drawSky(c,w,h,pose,state,w===1024)
-    for(const word of ['N','Cold front','2,400 ft','4,200 ft'])assert.ok(texts.includes(word),word+' missing on '+w)
+    for(const word of ['N','Cold front'])assert.ok(texts.includes(word),word+' missing on '+w)
+    assert.equal(texts.includes('2,400 ft'),w!==1024)
+    assert.ok(!texts.includes('4,200 ft'))
     texts.length=0
     drawSky(c,w,h,{...pose,pitch:89},state,true)
     assert.ok(!texts.includes('N')&&!texts.includes('Cold front'))

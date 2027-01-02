@@ -25,7 +25,10 @@ async function read(url, seconds, timeout = 4000, prepare = data => data) {
   if (cache.size >= 180) cache.delete(cache.keys().next().value)
   cache.set(url, { promise, until: Date.now() + seconds * 1000 })
   try { return await promise } catch (err) {
-    if (cache.get(url)?.promise === promise) cache.delete(url)
+    // A fast observation request and the full refresh can arrive just apart.
+    // Briefly coalesce failures too, without hiding a recovery on the next poll.
+    const entry = cache.get(url)
+    if (entry?.promise === promise) entry.until = Date.now() + 3000
     throw err
   }
 }
@@ -46,22 +49,39 @@ export function nearby(lat, lon) {
 
 async function metars(ids) {
   if (!ids.length) return []
-  const data = await read(AWC + '?ids=' + ids.join(',') + '&format=json', 60)
+  // GPS movement can change the distance order without changing the sites.
+  // Sort only the cache key. Selection below always uses the current distances.
+  const data = await read(AWC + '?ids=' + ids.toSorted().join(',') + '&format=json', 60)
   if (data == null) return []
   if (!Array.isArray(data)) throw new Error('Invalid station response')
   return data
 }
 
-export function selectReport(ids, reports, now = Date.now()) {
+function selectReports(ids, reports, now = Date.now(), distances = new Map()) {
   const latest = new Map()
   for (const r of reports) {
+    if (!r || !ids.includes(r.icaoId) || /\bNIL\b/.test(r.rawOb || '')) continue
     const t = observationTime(r)
-    if (!ids.includes(r.icaoId) || !Number.isFinite(t) || /\bNIL\b/.test(r.rawOb || '')) continue
-    if (t > now + 10 * 60000 || now - t > 3 * 3600000) continue
+    if (!Number.isFinite(t) || t > now + 10 * 60000 || now - t > 3 * 3600000) continue
     if (!latest.has(r.icaoId) || t > observationTime(latest.get(r.icaoId))) latest.set(r.icaoId, r)
   }
   const byDistance = ids.map(id => latest.get(id)).filter(Boolean)
-  return byDistance.find(r => now - observationTime(r) <= 90 * 60000) || byDistance[0]
+  const recent = byDistance.filter(r => now - observationTime(r) <= 90 * 60000)
+  // Keep a lone stale report for presentation only. It can never enter a blend.
+  if (!recent.length) return byDistance.slice(0, 1)
+  const firstTime = observationTime(recent[0])
+  // Avoid hanging on to a late report when another nearby site has updated.
+  // Never promote a distant station solely because it issued a newer METAR.
+  const limitKm = (distances.get(recent[0].icaoId) ?? 0) + 25
+  if (now - firstTime > 60 * 60000 && recent.some(r =>
+    (distances.get(r.icaoId) ?? 0) <= limitKm && observationTime(r) - firstTime >= 30 * 60000)) {
+    return recent.filter(r => now - observationTime(r) <= 60 * 60000)
+  }
+  return recent
+}
+
+export function selectReport(ids, reports, now = Date.now()) {
+  return selectReports(ids, reports, now)[0]
 }
 
 // NWS observations can still be available when AviationWeather is down.
@@ -84,20 +104,104 @@ async function usObservation(station) {
   }
 }
 
-async function getReport(candidates) {
+const localKm = 25
+const maxEstimateKm = 100
+
+async function getReports(candidates) {
   const ids = candidates.map(s => s.icaoId)
+  const distances = new Map(candidates.map(s => [s.icaoId, s.distanceKm]))
+  const select = values => selectReports(ids, values, Date.now(), distances)
   try {
-    const report = selectReport(ids, await metars(ids))
-    if (report) return { report, source: 'AWC' }
+    const reports = select(await metars(ids))
+    if (reports.length) return { reports, source: 'AWC' }
   } catch { /* The domestic fallback below uses a separate provider. */ }
-  const us = candidates.find(s => s.country === 'US')
-  if (us) {
-    try {
-      const report = selectReport(ids, [await usObservation(us)])
-      if (report) return { report, source: 'NWS' }
-    } catch { /* Keep the point forecast and warning feeds independent. */ }
+  // Bound fallback traffic. Explicit airport queries still ask for one site.
+  const us = candidates.filter(s => s.country === 'US')
+  const fallback = us[0]?.distanceKm > localKm
+    ? us.slice(0, 3).filter((s,i) => !i || s.distanceKm <= maxEstimateKm) : us.slice(0, 1)
+  const values = await Promise.all(fallback.map(s => usObservation(s).catch(() => null)))
+  const reports = select(values)
+  return { reports, source: reports.length ? 'NWS' : null }
+}
+
+function mean(sites, value) {
+  let sum = 0, weights = 0
+  for (const site of sites) {
+    const weight = 1 / site.distanceKm ** 2
+    sum += value(site) * weight
+    weights += weight
   }
-  return { report: {}, source: null }
+  return sum / weights
+}
+
+function spread(values) {
+  return Math.max(...values) - Math.min(...values)
+}
+
+function comparableDeck(site) {
+  return Number.isFinite(site.elevationM) && site.elevationM > -500 && site.elevationM < 9000 &&
+    ['BKN','OVC'].includes(site.clouds[0]?.cover) &&
+    site.clouds.every(c => c.baseFt > 0 && c.baseFt <= 60000 && !c.type) &&
+    !/\b(?:VC)?TS|\b(?:TCU|CB)\b/.test(site.raw) && !/thunder/i.test(site.weather)
+}
+
+// The nearest METAR and all categorical fields remain intact. Each estimate
+// uses its own subset of observations and lists exactly which sites contributed.
+function estimateAtPoint(lat, lon, reports) {
+  if (reports.length < 2) return null
+  const sites = []
+  for (const report of reports) {
+    const station = report.icaoId
+    const catalog = stations.get(station)
+    const position = { lat: report.lat ?? catalog.lat, lon: report.lon ?? catalog.lon }
+    const distanceKm = distance(lat, lon, position)
+    if (distanceKm <= localKm) return null
+    if (!(distanceKm <= maxEstimateKm) || sites.some(s => distance(s.lat, s.lon, position) < 1)) continue
+    const obs = observation(report)
+    if (obs.stale) continue
+    sites.push({ ...obs, station, ...position, distanceKm, elevationM: report.elev ?? catalog.elev, fields: [] })
+    if (sites.length === 4) break
+  }
+  if (sites.length < 2 || sites[0].station !== reports[0].icaoId) return null
+  const estimate = {}
+  function include(samples, values) {
+    Object.assign(estimate, values)
+    for (const sample of samples) sample.fields.push(...Object.keys(values))
+  }
+  const temps = sites.filter(s => Number.isFinite(s.tempC) && s.tempC >= -100 && s.tempC <= 65)
+  if (temps.length >= 2) include(temps, { tempC: Math.round(mean(temps, s => s.tempC) * 10) / 10 })
+  const dew = temps.filter(s => Number.isFinite(s.dewpointC) && s.dewpointC >= -120 && s.dewpointC <= s.tempC)
+  if (dew.length >= 2) {
+    const dewpointC = Math.round(mean(dew, s => s.dewpointC) * 10) / 10
+    if (dewpointC <= estimate.tempC) include(dew, { dewpointC })
+  }
+  // Average wind vectors using the meteorological "from" direction. Allow
+  // calm reports with no heading, never treat variable wind as north.
+  const winds = sites.filter(s => s.windKt === 0 || (s.windKt > 0 && s.windKt <= 250 &&
+    Number.isFinite(s.windDir) && s.windDir >= 0 && s.windDir <= 360))
+  if (winds.length >= 2) {
+    const east = mean(winds, s => s.windKt * Math.sin(s.windDir * rad))
+    const north = mean(winds, s => s.windKt * Math.cos(s.windDir * rad))
+    const windKt = Math.round(Math.hypot(east, north))
+    const windDir = windKt ? (Math.round(Math.atan2(east, north) / rad) + 360) % 360 : null
+    include(winds, { windKt, windDir })
+  }
+  // An approximate lowest deck is only defensible when nearby sites agree
+  // on an extensive layer at similar heights above similarly elevated ground.
+  // No terrain correction is available at the phone. Do not infer broken
+  // cloud from a clear, scattered, obscured or convective observation.
+  const deck = sites.filter(s => s.distanceKm <= 60)
+  if (deck.length >= 2 && deck[0] === sites[0] && deck.every(comparableDeck) &&
+      spread(deck.map(s => s.elevationM)) <= 75 &&
+      spread(deck.map(s => Date.parse(s.observed))) <= 30 * 60000) {
+    const bases = deck.map(s => s.clouds[0].baseFt)
+    const baseFt = Math.round(mean(deck, s => s.clouds[0].baseFt) / 100) * 100
+    if (spread(bases) <= Math.min(500, Math.min(...bases) * 0.25) &&
+        deck.every(s => baseFt < (s.clouds[1]?.baseFt ?? Infinity))) include(deck, { baseFt })
+  }
+  const contributors = sites.filter(s => s.fields.length).map(({station,distanceKm,observed,raw,fields}) =>
+    ({ station, distanceKm, observed, raw, fields }))
+  return contributors.length ? { method: 'IDW²', stations: contributors, ...estimate } : null
 }
 
 function parseSky(grid) {
@@ -194,20 +298,30 @@ export async function handleWeather(req, res, url) {
       return send(res, 400, { error: 'Provide latitude and longitude or an ICAO station' })
   }
   const candidates = station ? [known ?? { icaoId: station }] : nearby(lat, lon)
-  const pointData = lat == null ? null : nws(lat,lon)
-  const { report, source } = await getReport(candidates)
+  const partial = q.get('fast') === '1'
+  const pointData = partial || lat == null ? null : nws(lat,lon)
+  const { reports, source } = await getReports(candidates)
+  const [report = {}] = reports
   const catalog = stations.get(report.icaoId || station)
   const stationLat = report.lat ?? catalog?.lat ?? null
   const stationLon = report.lon ?? catalog?.lon ?? null
-  if (!pointData) {
+  if (lat == null) {
     if (stationLat == null || stationLon == null) return send(res, 404, { error: 'Station unknown or offline' })
     lat = stationLat
     lon = stationLon
   }
-  const data = await (pointData || nws(lat,lon))
+  // Never let an empty early result replace the previous observation or
+  // imply an all-clear while the independent point feeds are still loading.
+  const data = partial ? {
+    office: null, location: null, timeZone: null, hourly: [], alerts: [],
+    errors: { alerts: 'Alerts pending', forecast: 'Forecast pending' }
+  } : await (pointData || nws(lat,lon))
+  const measured = observation(report)
+  if (partial && (!source || measured.stale)) return send(res, 503, { error: 'No early observation available' })
   if (!source) data.errors.metar = candidates.length ? 'No recent observation available' : 'No station within 150 km'
   return send(res, 200, {
-    ...data, ...observation(report), demo: false, fetchedAt: new Date().toISOString(), source,
+    ...data, ...measured, demo: false, fetchedAt: new Date().toISOString(), source, partial,
+    estimate: station ? null : estimateAtPoint(lat,lon,reports),
     lat, lon, station: report.icaoId || station || null,
     site: catalog?.site || report.name || null, stationLat, stationLon, stationCountry: catalog?.country || null,
     elevationM: report.elev ?? catalog?.elev ?? null,

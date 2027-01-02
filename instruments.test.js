@@ -34,16 +34,16 @@ test('horizontal distance has physical units and hides invalid rays',()=>{
   assert.equal(groundRange(1000,0),null)
   near(groundRange(5000,90),0)
 })
-test('reference cloud labels and wind overlay render with finite coordinates',()=>{
+test('selected cloud base and wind overlay render with finite coordinates',()=>{
   for(const [w,h] of [[390,844],[812,375],[1440,900],[1024,1024]]){
     const texts=[]
-    const c=new Proxy({fillText:t=>texts.push(t),createLinearGradient:()=>({addColorStop(){}})},{
+    const c=new Proxy({clip:()=>{},fillText:t=>texts.push(t),createLinearGradient:()=>({addColorStop(){}})},{
       get:(o,k)=>o[k]||((...args)=>args.forEach(a=>assert.ok(Number.isFinite(a))))
     })
     drawSky(c,w,h,{heading:120,pitch:32,roll:0,hfov:72*Math.min(1,w/h)},
       {data:demoWeather,layers:{wind:true,cloud:true},selected:0},w===1024)
-    assert.ok(texts.includes('2,400 ft'))
-    assert.ok(texts.includes('4,200 ft'))
+    assert.equal(texts.includes('2,400 ft'),w!==1024) // XR has its own stereo readout.
+    assert.ok(!texts.includes('4,200 ft'))
   }
 })
 const app=server()

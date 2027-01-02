@@ -1,6 +1,7 @@
 // One geographic scene for phone AR, desktop and WebXR. Inline scene units
 // are kilometres, with east on +X, up on +Y and true north on -Z.
 import {createClouds} from './clouds.js'
+import {baseLayer} from './instruments.js'
 
 const DEG=Math.PI/180
 export const MILE=1.609344
@@ -147,7 +148,7 @@ export async function mountWorld({state,pose,invalidate,lost}){
   }
   function sync(video){
     const d=state.data
-    const base=d.clouds[state.selected]?.baseFt
+    const base=baseLayer(state)?.baseFt
     showSim=state.layers.sim
     const panorama=!video&&(d.demo||showSim)
     backdrop.visible=panorama
@@ -177,7 +178,7 @@ export async function mountWorld({state,pose,invalidate,lost}){
     backdrop.visible=vr
     if(decks&&north!=null)clouds.tick(time,state.animate)
     group.visible=north!=null
-    rim.visible=north!=null&&state.layers.range&&state.data.clouds[state.selected]?.baseFt>0
+    rim.visible=north!=null&&state.layers.range&&baseLayer(state)?.baseFt>0
     world.updateMatrixWorld(true)
   }
   function leave(){
